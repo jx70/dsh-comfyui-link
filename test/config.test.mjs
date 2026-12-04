@@ -130,6 +130,9 @@ test('DEFAULTS 是运行期的兜底值，和 Config 的默认值一致', () => 
     pollMs: 2500,
     maxWaitSeconds: 900,
     outputRoot: '',
+    maxConcurrent: 2,
+    maxRetries: 0,
+    maxRecords: 2000,
   })
 })
 

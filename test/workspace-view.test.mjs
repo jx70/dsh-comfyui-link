@@ -202,6 +202,36 @@ test('索引：并发 append 与 updateFiles 混跑不丢图', async () => {
   })
 })
 
+test('索引：maxRecords 默认 2000 不裁剪，自定义值超限后裁剪最旧记录且不坏索引', async () => {
+  await withTempRoot(async (root) => {
+    // 默认：3 条以内不裁剪，且写入顺序保留
+    const loose = createWorkspaceStore({ root })
+    for (let i = 0; i < 3; i += 1) {
+      await loose.append({ promptId: `d${i}`, graph: GRAPH, files: [], createdAt: new Date(2026, 0, i + 1).toISOString() })
+    }
+    assert.equal((await loose.recent(10)).length, 3)
+
+    // 自定义 maxRecords=2：塞 5 条（createdAt 递增），只留最新 2 条
+    const tight = createWorkspaceStore({ root, maxRecords: 2 })
+    for (let i = 0; i < 5; i += 1) {
+      await tight.append({ promptId: `t${i}`, graph: GRAPH, files: [], createdAt: new Date(2026, 0, i + 1).toISOString() })
+    }
+    const kept = (await tight.recent(10)).map((e) => e.promptId).sort()
+    assert.deepEqual(kept, ['t3', 't4'], '超出 maxRecords 应只留最新 2 条')
+    // 索引不坏：新记录仍可查，裁剪不会产生坏行
+    assert.equal((await tight.findByPromptId('t4'))?.promptId, 't4')
+    assert.equal(await tight.findByPromptId('t0'), null, '最旧的 t0 应已被裁剪')
+
+    // 并发写 + 裁剪：仍不丢最新记录、不产生坏行
+    const conc = createWorkspaceStore({ root: `${root}-conc`, maxRecords: 4 })
+    await Promise.all(Array.from({ length: 12 }, (_, i) =>
+      conc.append({ promptId: `c${i}`, graph: GRAPH, files: [], createdAt: new Date(2026, 0, i + 1).toISOString() })))
+    const concKept = (await conc.recent(20)).map((e) => e.promptId).sort((a, b) => Number(a.slice(1)) - Number(b.slice(1)))
+    assert.equal(concKept.length, 4, '并发裁剪后应恰剩 4 条')
+    assert.deepEqual(concKept, ['c8', 'c9', 'c10', 'c11'], '应只留 createdAt 最新的 4 条')
+  })
+})
+
 test('索引：updateFiles 去重合并，覆盖同文件名', async () => {
   await withTempRoot(async (root) => {
     const store = createWorkspaceStore({ root })

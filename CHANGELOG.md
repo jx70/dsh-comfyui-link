@@ -5,6 +5,84 @@ All notable changes to this project are documented here.
 
 ## [Unreleased]
 
+### 发布修正（最终验收整改）
+
+- **template 模式「认不出模型系列」报错增强**：`pickCompatible` 在 strict 模式下对「文件名认不出系列且未指定 clipType」的报错，从一句话改为给用户三条可操作路径（改选可识别模型或「自动」／显式指定 `clipType`/`clip`/`vae`／改用 `mode="graph"` 传整合包工作流），并保留「没有换模型」声明。不跳过检查、不猜模型类型、不吞错误；strict 模式行为不变。
+- **发布文档补全**：README.md / README.en.md 新增「template 模式模型兼容要求」章节，明确 template 两种加载方式、strict 模式触发条件、三种解决路径、template 与 graph 的区别；已知限制里明确写出「Job Manager 并发上限未默认启用」「跨会话恢复未接入」。
+
+### 修复（第三阶段验收整改）
+
+- **Job Manager 真正接入主流程（P0）**：此前 `createJobManager` 只有 `register` 与 `canEnqueue` 被调用，`markRunning`/`markSucceeded`/`markFailed`/`markCancelled` 全部零调用 —— 升级报告声称的「统一任务管理/失败重试/重启恢复」实际未生效。现在：
+  - `createJobWaiter` 新增 `onStatus` 钩子，每次拿到 ComfyUI 侧归一状态就回调；
+  - 新增 `syncJobFromComfy()` 作为 waiter 与 Job Manager 的唯一桥接点，按 `running/succeeded/failed/cancelled` 调用对应迁移，终态不可再迁移（CAS），异常吞掉不影响主流程；
+  - `submitAndIndex` 提交成功即 `register`；`submitAndFetch` 与 `comfy_result` 都通过 `onStatus` 把 waiter 结果接回状态机；`comfy_control cancel` 成功后落 `cancelled`；`comfy_status` 的单任务状态也走 `normalizeStatus` 统一口径。
+- **统一状态枚举**：删除 index.js 里自带的 `normalizeStatus` 分支与 Job Manager 的 `normalizeJobStatus` 重复实现，改为 index.js 的 `normalizeStatus` 委托 Job Manager 的 `normalizeJobStatus`。对外口径统一为 `queued / running / succeeded / failed / cancelled`（`success/completed`→succeeded、`error/execution_error`→failed、`interrupted/cancelled/canceled`→cancelled、`in_progress/running`→running、`pending/queued`→queued）。`FINISHED` 从 `['completed','failed','cancelled']` 改为 `['succeeded','failed','cancelled']`。
+- **`maxRecords` 真正接入**：`DEFAULTS` 新增 `maxRecords: 2000`，`createWorkspaceStore` 调用处传入 `settings.maxRecords`，超出按 `createdAt` 升序裁剪最旧记录，不破坏新记录、不坏索引、并发写安全。
+- **死代码清理**：删除 index.js 里 5 个未使用 import（`checkLoraCompatibility`/`identifyModel`/`searchModels`/`parseRequirement`/`formatReviewResult`）与 workflow-engine.mjs 的 `findEditable` 未使用 import。
+- **安全实现去重**：`normalizeGraph`（comfy.mjs）改为委托 `security.sanitizeGraph`，消除两处各自维护的图重建/校验逻辑，安全实现只此一处。
+- **「12 个工具」旧描述修正为 16 个**：index.js 头注释、package.json description、README.en.md、docs/DESIGN.md、registration.test 头注释。
+- **行为变化标注**：`comfy_learn get` 的 `editable_parameters[].value` 对 `CLIPTextEncode.text` / `param==='text'` 做 SHA-256 哈希化脱敏（值从原文变为 `[提示词已脱敏:<8位hex>]`）；`comfy_review` 返回文本新增 8 维评分块与「评分仅供参考」说明；`safeFilename` 现在拒绝 `:`（NTFS ADS）。
+
+### 测试
+
+- 新增 `test/security-regression.test.mjs`：原子写失败后旧索引仍在且无 `.tmp` 残留、junction/符号链接不能绕过 output 根、store_graph=false 时提示词原文不落盘、HTTP 超限抛 `TOO_LARGE`、知识库 remove 与 upsert/list 并发后 index 一致。
+- 新增 `test/job-manager-integration.test.mjs`：queued→running→succeeded / failed / cancelled 三条主流程 + 终态不可再迁移 + 源码级接线证据断言。
+- `test/workspace-view.test.mjs` 新增 `maxRecords` 边界测试；`test/polling-k37.test.mjs` 状态枚举断言更新为统一口径。
+- 全量测试：339 → **350** 项（349 通过 / 0 失败 / 1 跳过，Windows 符号链接受限跳过）。
+
+## [2.0.0] - 2026-12-04
+
+主题 **DSH ComfyUI Link 2.0**：从「工具调用插件」升级为具备智能工作流推荐、模型依赖预检、提示词编译、统一任务调度、多维视觉评估与知识沉淀的 ComfyUI AI 绘图 Agent 系统。
+
+### 新增模块（lib/）
+
+- `lib/security.mjs`：安全原语集中化 —— 原型污染防护（节点 id 白名单 / null-prototype 图重建 / hasOwn 判定）、纯文件名白名单（拒绝 NTFS ADS 冒号）、子目录白名单、日志/回显脱敏。
+- `lib/job-manager.mjs`：统一任务管理 —— 状态机 `queued→running→succeeded|failed|cancelled`，终态不可再迁移（防重复完成）、并发上限（本地计数 + 外部队列探测）、失败重试（需用户授权 + 次数上限）、耗时统计、会话重启恢复。
+- `lib/model-manager.mjs`：模型与 LoRA 管理 —— 架构识别（带 confidence，不把「按文件名猜」伪装成确定事实）、LoRA 兼容性检查、依赖完整性检查（VAE/文本编码器/CLIPLoader.type）、模型搜索、元数据缓存（指纹失效）。
+- `lib/workflow-engine.mjs`：智能工作流引擎 —— 任务类型识别、工作流画像、兼容性预检（只读不改图）、保守修复（只补输出节点/补 scheduler 默认/移除断链，不改节点类型与连线语义）。
+- `lib/prompt-compiler.mjs`：提示词编译 —— 结构化抽取（主体/动作/服装/环境/构图/光照/画风）、按模型系列组织、LoRA 触发词合并去重、冲突检测、版本管理（内容哈希）、preserve 白名单（不擅自改写创作意图）。
+- `lib/vision-evaluator.mjs`：视觉评估 —— 8 维评估解析（向后兼容旧格式）、非 JSON 降级（标 degraded）、评分仅作建议。
+
+### 新增工具
+
+- `comfy_workflow_recommend`：按自然语言需求推荐工作流（任务类型 + 知识库召回 + 历史表现）。
+- `comfy_workflow_validate`：工作流兼容性预检（结构诊断 + 模型/LoRA 依赖）。
+- `comfy_workflow_repair`：工作流保守修复（返回 diff，复杂问题只给建议）。
+- `comfy_prompt`：自然语言 → 结构化需求 + 正负提示词 + 冲突检测 + 版本。
+
+### 安全修复（P0/P1）
+
+- **原型污染**：`comfy.mjs` / `format-adapter.mjs` / `inspector.mjs` 的节点 id 直接下标赋值改为 null-prototype 表 + `isSafeNodeId` 校验，杜绝 `__proto__`/`constructor`/`prototype` 污染。
+- **索引原子写**：`workspace-store.mjs` 的 `writeAll`/`writeDeleted` 改为 tmp + `fsync` + rename + 退避重试，移除「先删目标再 rename」（此前二次 rename 失败会整体丢失索引）。
+- **删除越界**：`removeImage` 删除前 `realpath` 校验目标仍在 output 根内。
+- **提示词脱敏**：`learning.mjs` 的 `editable_parameters` 中 `CLIPTextEncode.text` 哈希化脱敏；`node_roles`/`parameter_guidance` 纳入 redact。
+- **HTTP 上限**：`comfy.mjs` 响应体流式限长（JSON 64 MiB / 图片 256 MiB），`submit` 保留 5xx 状态，`uploadImage` 默认 `overwrite:false`。
+- **保留策略**：`workspace-store` 支持 `maxRecords`（默认 2000）裁剪最旧记录。
+
+### 知识库修复（P1）
+
+- `remove()` 同时持有按 id 锁与全局 index 锁，与 upsert/recordFeedback 互斥。
+- `list()` 读-改-写放进全局锁，避免旧快照覆盖新摘要。
+- `init()` 清理崩溃残留 `.tmp`。
+- 跨来源去重：`source_hash` 命中但 `structure_hash` 不同时，不复用旧 workflow_id（保留旧 experiences 但换新结构身份）。
+
+### 测试
+
+- 新增 11 个测试文件：`security-layer`、`job-manager`、`model-manager`、`workflow-engine`、`prompt-compiler`、`vision-evaluator`、`comfy-review`、`comfy-control`。
+- 补齐 `comfy_review`（重画循环边界/满意即停/非 JSON 降级）、`comfy_control`（4 个 action）、`comfy_result`（取图成功路径）此前缺失的功能测试。
+- 全量测试：282 → 339 项（338 通过 / 0 失败 / 1 跳过，Windows 符号链接受限跳过）。
+
+### 兼容性
+
+- 原有 12 个工具（`comfy_status` / `comfy_models` / `comfy_capabilities` / `comfy_node` / `comfy_run` / `comfy_result` / `comfy_control` / `comfy_review` / `comfy_upscale` / `comfy_lora_doc` / `comfy_inspect` / `comfy_learn`）保持名称、参数、行为、返回与错误兼容（按 1.16.0 基线逐项核对零差异）；新增 4 个工具（`comfy_workflow_recommend` / `comfy_workflow_validate` / `comfy_workflow_repair` / `comfy_prompt`）。
+
+### 已知限制
+
+- **template 模式严格兼容要求**：template 文生图在绘图控件固定了文件名无法推断系列（如 `anima-base-v1.0`）且未指定 `clipType` 的模型时会拒绝出图。请改选文件名带 `sdxl/flux/sd3/sd15/hunyuan/cascade` 关键词的模型或「自动」，或显式指定 `clipType`，或改用 `mode="graph"` 提交整合包工作流。
+- **Job Manager 并发限制未默认启用**：`maxConcurrent`（默认 2）只在显式传 `enforceLimit` 时生效，主流程提交未默认拦截排队任务，最终以 ComfyUI 自身队列为准。
+- **跨会话任务恢复尚未接入**：任务状态在进程内登记/同步，DSH 重启后不自动从持久化索引恢复（`restore()` 已实现但未接启动流程）。
+- **真实 ComfyUI 执行期 `failed` 状态尚未完成验证**：当前 ComfyUI 版本在提交阶段即以 node_errors 拒绝可构造的错误，未能在真实执行期观察到 `failed` 终态；行为层测试已覆盖该路径。
+
 ## [1.16.0] - 2026-12-04
 
 - **设置页移除「字数预算」选项，默认一万字**：LoRA 提示词分区不再有数字输入框；字数上限固定 10000（`loraDocs.maxChars`），并在该分区留一行小字「提示词字数不要超过1万」。schema 仍保留 200–20000 的范围以防 profile 里的旧覆盖值让插件加载失败；`describeDrawConfig` 的「字数预算」措辞改为「字数上限」。测试与 bundle 探针同步改为「控件已删、小字提示在」。

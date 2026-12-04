@@ -3,7 +3,7 @@
  * ============================================================================
  * 宿主对 tools.register 的入参有硬约束（字段白名单、output.schema、render 形状），
  * 违反了是运行时才炸。这里提前钉住：
- *   · 12 个工具都在，名字不重复
+ *   · 16 个工具都在，名字不重复
  *   · 每个工具的字段只用了宿主认的那几个
  *   · output.schema 是宿主能接受的最小 object schema
  *   · render 能吐 text 块，带图时吐 text + image
@@ -26,7 +26,8 @@ const plugin = await import('../index.js')
 const EXPECTED_TOOLS = [
   'comfy_status', 'comfy_models', 'comfy_capabilities', 'comfy_node', 'comfy_run',
   'comfy_result', 'comfy_control', 'comfy_review', 'comfy_upscale', 'comfy_lora_doc',
-  'comfy_inspect', 'comfy_learn',
+  'comfy_inspect', 'comfy_learn', 'comfy_workflow_recommend', 'comfy_workflow_validate',
+  'comfy_workflow_repair', 'comfy_prompt',
 ]
 
 const ALLOWED_KEYS = [
@@ -125,7 +126,7 @@ test('不能有 default 导出（cordis 的 unwrapExports 会丢掉 inject）', 
   assert.equal(plugin.default, undefined)
 })
 
-test('12 个工具全部注册，名字与文档一致', () => {
+test('16 个工具全部注册，名字与文档一致', () => {
   const { tools } = boot()
   assert.deepEqual([...tools.keys()], EXPECTED_TOOLS)
 })
@@ -772,7 +773,7 @@ test('没有 connection 服务时安静跳过路由，不影响工具注册', ()
   delete fake.ctx.connection
   plugin.apply(fake.ctx, {})
   assert.equal(fake.routes.length, 0)
-  assert.equal(fake.tools.size, 12)
+  assert.equal(fake.tools.size, 16)
 })
 
 test('默认配置下三个功能开关全关，调用会被拦并提示去设置页 / 对话栏开', async () => {

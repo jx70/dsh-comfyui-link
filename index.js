@@ -1,7 +1,7 @@
 /**
  * index.js —— ComfyUI 控制插件（Host 侧）
  * ============================================================================
- * 装好之后模型会多出 12 个工具：
+ * 装好之后模型会多出 16 个工具：
  *   comfy_status        服务 / 显存 / 队列 / 任务状态
  *   comfy_models        有哪些模型文件可用（带能力标签与本机能力线索）
  *   comfy_capabilities  按任务用途反查本机能力与配套节点（遇陌生图任务先查它）
@@ -11,6 +11,13 @@
  *   comfy_control       取消 / 中断 / 清队列 / 放显存
  *   comfy_inspect       工作流分析器：读工作流 JSON，识别关键节点 / 连线 / 可改参数 / 诊断 / 子图
  *   comfy_learn         持久化工作流知识库：learn / recall / list / get / feedback
+ *   comfy_workflow_recommend  按自然语言需求推荐工作流
+ *   comfy_workflow_validate    工作流兼容性预检（只读不改图）
+ *   comfy_workflow_repair      工作流保守修复
+ *   comfy_prompt         自然语言 → 结构化提示词 + 正负提示词 + 冲突检测
+ *   comfy_review         审图模型看后把关、不满自动重画
+ *   comfy_upscale        算法放大
+ *   comfy_lora_doc       查 LoRA 提示词文档
  *
  * 这里**不 import 任何 @deepseek-ai/* 包**：工具定义直接用标准 JSON Schema 写。
  * ctx.tools.register 只校验 output.schema 和名字，不要求 defineTool 那层包装，
@@ -42,6 +49,16 @@ import {
 } from './lib/comfy.mjs'
 import { parseWorkflow } from './lib/format-adapter.mjs'
 import { readSafeJsonFile } from './lib/safe-json-file.mjs'
+import { createJobManager, normalizeJobStatus } from './lib/job-manager.mjs'
+import { checkDependencies } from './lib/model-manager.mjs'
+import {
+  classifyTask,
+  profileWorkflow,
+  repairWorkflow,
+  validateWorkflow,
+} from './lib/workflow-engine.mjs'
+import { compile as compilePrompt } from './lib/prompt-compiler.mjs'
+import { parseReview, reviewSystemPrompt } from './lib/vision-evaluator.mjs'
 import { describeInspection, inspectWorkflow } from './lib/inspector.mjs'
 import { findCapabilities, labelModel, searchNodes, slimObjectInfo } from './lib/capabilities.mjs'
 import { createWorkflowKnowledgeStore } from './lib/workflow-knowledge-store.mjs'
@@ -124,6 +141,12 @@ export const DEFAULTS = {
   maxWaitSeconds: 900,
   /** ComfyUI 的 output 目录；给了就能把图报成绝对路径。留空则只报文件名 */
   outputRoot: '',
+  /** Job Manager：本地并发上限（含 ComfyUI 队列积压），默认 2 */
+  maxConcurrent: 2,
+  /** Job Manager：单任务失败后最多可重试次数（仍需用户授权），默认 0 */
+  maxRetries: 0,
+  /** workspace 索引保留条数上限（超出裁剪最旧记录，按 createdAt 排序），默认 2000 */
+  maxRecords: 2000,
 }
 
 const DEFAULT_NEGATIVE =
@@ -380,23 +403,21 @@ export async function saveImageCopy(dir, image, bytes) {
   return target
 }
 
-const FINISHED = new Set(['completed', 'failed', 'cancelled'])
+const FINISHED = new Set(['succeeded', 'failed', 'cancelled'])
 /**
  * 非终态但合法的中间态。状态是这些之外的非空值（比如某个新构建多出来的
  * `interrupted`/`execution_error`）时，若 history 已经有记录就当完成处理，
  * 避免插件抱着一个看不懂的状态空等到 deadline。
  */
-const KNOWN_NONFINAL = new Set(['pending', 'in_progress', 'queued', 'running'])
+const KNOWN_NONFINAL = new Set(['queued', 'running'])
 
-/** 把 ComfyUI 各版本的状态字段归一到我们的终态/中间态口径。纯函数，可单测。 */
+/**
+ * 把 ComfyUI 各版本的状态字段归一到统一口径。纯函数，可单测。
+ * 统一状态枚举只此一处（委托 Job Manager 的 normalizeJobStatus），
+ * 返回 queued / running / succeeded / failed / cancelled；认不出返回原串小写。
+ */
 export function normalizeStatus(status) {
-  const s = String(status ?? '').toLowerCase()
-  if (s === 'interrupted' || s === 'execution_interrupted' || s === 'cancelled' || s === 'canceled') return 'cancelled'
-  if (s === 'error' || s === 'execution_error' || s === 'failed' || s === 'failure') return 'failed'
-  if (s === 'success' || s === 'completed') return 'completed'
-  if (s === 'running' || s === 'in_progress') return 'in_progress'
-  if (s === 'queued' || s === 'pending') return 'pending'
-  return s
+  return normalizeJobStatus(status) ?? String(status ?? '').toLowerCase()
 }
 
 /** 队列里某个 id 是否还在（running / pending 都算）。查不到就当不在。 */
@@ -435,10 +456,17 @@ export async function queueSnapshot(client, signal) {
  */
 export function createJobWaiter(client, settings = {}) {
   const pollMs = Math.max(250, settings.pollMs ?? 2500)
-  return async function waitForJob(promptId, { signal, deadline, historyFallback = true } = {}) {
+  return async function waitForJob(promptId, { signal, deadline, historyFallback = true, onStatus = null } = {}) {
     const end = deadline ?? Date.now() + (settings.maxWaitSeconds ?? 900) * 1000
     let missing = 0
     let lastStatus = 'unknown'
+
+    // 每次从 ComfyUI 拿到归一状态就回调，让调用方（Job Manager）同步本地状态机。
+    const report = (status) => {
+      if (status && typeof onStatus === 'function') {
+        try { onStatus(status) } catch { /* 状态同步失败不影响主流程 */ }
+      }
+    }
 
     const probe = async () => {
       const job = await client.job(promptId, { signal })
@@ -450,7 +478,8 @@ export function createJobWaiter(client, settings = {}) {
         if (historyFallback) {
           const entry = await client.historyEntry(promptId, { signal }).catch(() => null)
           if (entry) {
-            return { done: true, result: { job: { id: promptId, status: 'completed', outputs_count: 0 }, reason: 'finished', lastStatus: 'completed' } }
+            report('succeeded')
+            return { done: true, result: { job: { id: promptId, status: 'succeeded', outputs_count: 0 }, reason: 'finished', lastStatus: 'succeeded' } }
           }
         }
         // 再看队列：还在跑/排队就继续等；连着两次三处都找不到才判丢失（躲开刚提交的竞态）
@@ -464,13 +493,16 @@ export function createJobWaiter(client, settings = {}) {
 
       missing = 0
       if (FINISHED.has(status)) {
+        report(status)
         return { done: true, result: { job: { ...job, status }, reason: 'finished', lastStatus: status } }
       }
+      report(status) // 中间态 queued/running 也同步，确保 queued→running 迁移可观测
       if (!KNOWN_NONFINAL.has(status) && historyFallback) {
         // 没见过的状态：history 有记录就当完成，别抱着看不懂的词死等
         const entry = await client.historyEntry(promptId, { signal }).catch(() => null)
         if (entry) {
-          return { done: true, result: { job: { ...job, status: 'completed' }, reason: 'finished', lastStatus: 'completed' } }
+          report('succeeded')
+          return { done: true, result: { job: { ...job, status: 'succeeded' }, reason: 'finished', lastStatus: 'succeeded' } }
         }
       }
       return { done: false }
@@ -2176,7 +2208,10 @@ export function apply(ctx, config) {
 
   // k91：图 → 工作流反查用的旁侧索引（输出根下 _dsh_meta/prompt-index.jsonl）。
   // 索引写失败绝不能影响出图主流程，所有调用点都 try/catch 吞掉。
-  const workspaceStore = createWorkspaceStore({ getRoot: () => resolvedOutputRoot(AbortSignal.timeout(settings.timeoutMs)) })
+  const workspaceStore = createWorkspaceStore({
+    getRoot: () => resolvedOutputRoot(AbortSignal.timeout(settings.timeoutMs)),
+    maxRecords: Number.isInteger(settings.maxRecords) && settings.maxRecords > 0 ? settings.maxRecords : 2000,
+  })
 
   // comfy_learn：持久化工作流知识库（输出根下 _dsh_meta/workflow-knowledge/）。
   // 与 prompt-index 完全分开；写失败只影响学习工具，绝不影响出图主流程。
@@ -2184,14 +2219,54 @@ export function apply(ctx, config) {
     getRoot: () => resolvedOutputRoot(AbortSignal.timeout(settings.timeoutMs)),
   })
 
+  // 统一任务管理（Job Manager）：登记/状态/并发上限/耗时。并发上限默认 2，
+  // 可从配置 jobs.maxConcurrent 覆盖；probeQueue 复用 ComfyUI 的 /queue 探测。
+  const jobManager = createJobManager({
+    maxConcurrent: Number.isInteger(settings.maxConcurrent) && settings.maxConcurrent > 0 ? settings.maxConcurrent : 2,
+    maxRetries: Number.isInteger(settings.maxRetries) && settings.maxRetries >= 0 ? settings.maxRetries : 0,
+    probeQueue: async () => {
+      try {
+        const q = await client.queue({ signal: AbortSignal.timeout(settings.timeoutMs) })
+        return (q?.queue_pending?.length ?? 0) + (q?.queue_running?.length ?? 0)
+      } catch {
+        return 0
+      }
+    },
+  })
+
   /**
-   * 提交一张工作流，并顺手把 graph + promptId 记进索引。
+   * 把 ComfyUI 侧归一状态同步到本地 Job Manager。终态不可迁移（CAS），
+   * 中间态 running 幂等；unknown/不认识的态不伪造。任何异常都被吞掉，
+   * 状态同步绝不反过来影响出图主流程。
+   */
+  function syncJobFromComfy(promptId, status) {
+    const id = String(promptId ?? '').trim()
+    if (!id || !status) return
+    switch (status) {
+      case 'running': jobManager.markRunning(id); break
+      case 'succeeded': jobManager.markSucceeded(id); break
+      case 'failed': jobManager.markFailed(id, undefined); break
+      case 'cancelled': jobManager.markCancelled(id); break
+      default: break // queued 已是本地初态，未知态不迁移
+    }
+  }
+
+  /**
+   * 提交一张工作流，并顺手把 graph + promptId 记进索引 + JobManager。
    * 所有提交入口（comfy_run / workspace submit / review / upscale）都走这里，
    * 保证「本机图 → 工作流」永远查得到，不依赖 ComfyUI 历史是否被清。
    */
-  async function submitAndIndex(graph, { signal, title = '', params = null } = {}) {
+  async function submitAndIndex(graph, { signal, title = '', params = null, enforceLimit = false } = {}) {
+    if (enforceLimit) {
+      const gate = await jobManager.canEnqueue()
+      if (!gate.ok) throw new Error(gate.reason)
+    }
     const submitted = await client.submit(graph, { signal })
     if (submitted.ok) {
+      jobManager.register(submitted.promptId, {
+        title,
+        params: params ?? extractWorkflowParams(graph),
+      })
       try {
         await workspaceStore.append({
           promptId: submitted.promptId,
@@ -2208,6 +2283,31 @@ export function apply(ctx, config) {
 
   // 保存一份最近一次用过的客户端配置，方便各工具报地址
   const where = () => client.baseUrl
+
+  /**
+   * 从知识库档案恢复可执行 Graph（供 validate/recommend 等只读工具用）。
+   * snapshot 直接取；引用类走 workspaceStore.findByPromptId → resolveWorkflow 兜底。
+   * @returns {Promise<{graph:object|null, from:string}>}
+   */
+  async function resolveWorkflowForLearning(record, signal) {
+    const storage = record?.graph_storage ?? {}
+    if (storage.mode === 'snapshot' && storage.graph) {
+      return { graph: storage.graph, from: 'snapshot' }
+    }
+    if ((storage.mode === 'prompt-index-reference' || storage.mode === 'history-reference') && storage.prompt_id) {
+      try {
+        const hit = await workspaceStore.findByPromptId(storage.prompt_id)
+        if (hit?.graph) return { graph: hit.graph, from: 'prompt-index' }
+      } catch { /* 走 history 兜底 */ }
+      try {
+        const viaResolve = await resolveWorkflow({ store: workspaceStore, client, promptId: storage.prompt_id })
+        if (viaResolve?.ok && viaResolve.graph) {
+          return { graph: viaResolve.graph, from: viaResolve.source === 'index' ? 'prompt-index' : 'history' }
+        }
+      } catch { /* 下面返回空 */ }
+    }
+    return { graph: null, from: '' }
+  }
 
   /**
    * ComfyUI 没在跑时统一给「未启动」说明（所有会碰 ComfyUI 的工具共用）。
@@ -2592,19 +2692,13 @@ export function apply(ctx, config) {
   }
 
   /**
-   * 让审图模型看一张图，判断是否满足要求。
+   * 让审图模型看一张图，判断是否满足要求（多维评估）。
    * 给了 referenceRef 时，同时把参考图交给它，让它对照判断「角色/形象是否还原」。
-   * @returns {Promise<{satisfied: boolean, score: number, feedback: string, newPrompt: string, raw: string}>}
+   * @returns {Promise<{satisfied: boolean, score: number, feedback: string, newPrompt: string, raw: string, dimensions: object[], degraded: boolean}>}
    */
   async function askReviewer(exec, { provider, model, imageRef, referenceRef, requirement }) {
     const service = llm()
-    const system =
-      '你是一个严格的图像审阅员。看图，对照用户的要求，判断这张图是否达标（满意/角色是否还原/要求是否满足）。'
-      + (referenceRef
-        ? '消息里有两张图：第一张是这次生成的结果，第二张是角色参考图。请重点比对第一张是否还原了参考图里的角色（发型、发色、瞳色、服饰、配色、气质等）。参考图里多余的东西不算要求。'
-        : '')
-      + '只输出一个 JSON 对象，不要输出任何别的文字，字段如下：'
-      + '{"satisfied": true 或 false, "score": 0 到 10 的整数, "feedback": "一句话说清楚哪里不行（满意就给简短好评）", "new_prompt": "不满意时给出用于重画的、更具体完整的英文正向提示词；满意时给空字符串"}'
+    const system = reviewSystemPrompt(Boolean(referenceRef))
     const text = `用户要求：${requirement}`
     const content = [
       { type: 'text', text },
@@ -2634,29 +2728,16 @@ export function apply(ctx, config) {
     }
 
     const raw = collected.trim()
-    const jsonText = raw.slice(raw.indexOf('{'), raw.lastIndexOf('}') + 1)
-    let parsed = null
-    try {
-      parsed = JSON.parse(jsonText)
-    } catch {
-      parsed = null
-    }
-    if (parsed && typeof parsed === 'object') {
-      return {
-        satisfied: parsed.satisfied === true,
-        score: Number.isFinite(parsed.score) ? parsed.score : 0,
-        feedback: String(parsed.feedback ?? ''),
-        newPrompt: String(parsed.new_prompt ?? ''),
-        raw,
-      }
-    }
-    // 降级：审图模型没吐 JSON，就按「不满意 + 文本反馈」处理
+    // 多维解析（向后兼容旧字段；非 JSON 降级为「不满意 + 文本反馈」并标 degraded）
+    const verdict = parseReview(raw)
     return {
-      satisfied: false,
-      score: 0,
-      feedback: raw || '（审图模型未给出结构化反馈）',
-      newPrompt: '',
+      satisfied: verdict.satisfied,
+      score: verdict.overall_score ?? 0,
+      feedback: verdict.feedback,
+      newPrompt: verdict.new_prompt,
       raw,
+      dimensions: verdict.dimensions,
+      degraded: verdict.degraded,
     }
   }
 
@@ -2675,7 +2756,11 @@ export function apply(ctx, config) {
     const promptId = submitted.promptId
     const deadline = deadlineMs > 0 ? deadlineMs : Date.now() + settings.maxWaitSeconds * 1000
     const waitStarted = Date.now()
-    const { job, reason, lastStatus, queueInfo } = await waitForJob(promptId, { signal, deadline })
+    const { job, reason, lastStatus, queueInfo } = await waitForJob(promptId, {
+      signal,
+      deadline,
+      onStatus: (status) => syncJobFromComfy(promptId, status),
+    })
 
     if (reason === 'timeout') {
       throw new Error(
@@ -2773,10 +2858,11 @@ export function apply(ctx, config) {
           const took = job.execution_end_time && job.execution_start_time
             ? ` · 耗时 ${humanDuration(job.execution_end_time - job.execution_start_time)}`
             : ''
+          const status = normalizeStatus(job.status)
           lines.push(`\n任务 ${job.id}`)
-          lines.push(`状态：${job.status}${took} · 输出 ${job.outputs_count ?? 0} 个`)
+          lines.push(`状态：${status}${took} · 输出 ${job.outputs_count ?? 0} 个`)
           if (job.preview_output?.filename) lines.push(`预览：${job.preview_output.filename}`)
-          if (!FINISHED.has(job.status)) lines.push('还在跑或排队中；要结果就用 comfy_result。')
+          if (!FINISHED.has(status)) lines.push('还在跑或排队中；要结果就用 comfy_result。')
         }
         return { text: lines.join('\n') }
       }
@@ -3345,16 +3431,23 @@ export function apply(ctx, config) {
         if (!entry) {
           throw new Error(`找不到任务 ${args.prompt_id}：既不在任务列表里，历史里也没有。确认 prompt_id 没写错。`)
         }
-        job = { id: args.prompt_id, status: 'completed', outputs_count: 0 }
+        job = { id: args.prompt_id, status: 'succeeded', outputs_count: 0 }
       }
       job = { ...job, status: normalizeStatus(job.status) }
+
+      // 初查即终态时也同步本地 Job Manager（不必等 waiter 轮询）
+      if (FINISHED.has(job.status)) syncJobFromComfy(args.prompt_id, job.status)
 
       // 状态还没落进终态才需要等；共享 waiter 负责 null/未知态/超时/丢失的兜底
       let reason = FINISHED.has(job.status) ? 'finished' : 'waiting'
       let lastStatus = job.status
       let queueInfo = ''
       if (reason === 'waiting') {
-        const waited = await waitForJob(args.prompt_id, { signal, deadline })
+        const waited = await waitForJob(args.prompt_id, {
+          signal,
+          deadline,
+          onStatus: (status) => syncJobFromComfy(args.prompt_id, status),
+        })
         reason = waited.reason
         job = waited.job
         lastStatus = waited.lastStatus
@@ -3496,6 +3589,7 @@ export function apply(ctx, config) {
         case 'cancel': {
           if (!args.prompt_id) throw new Error('action="cancel" 时必须给 prompt_id')
           const result = await client.cancelJob(args.prompt_id, { signal })
+          if (result?.cancelled) syncJobFromComfy(args.prompt_id, 'cancelled')
           return {
             text: result?.cancelled
               ? `已取消任务 ${args.prompt_id}`
@@ -3623,6 +3717,8 @@ export function apply(ctx, config) {
           score: verdict.score,
           feedback: verdict.feedback,
           new_prompt: verdict.newPrompt,
+          dimensions: verdict.dimensions ?? [],
+          degraded: verdict.degraded === true,
         })
         if (verdict.satisfied) {
           satisfied = true
@@ -3682,11 +3778,19 @@ export function apply(ctx, config) {
       if (loraDocNote) lines.push(loraDocNote)
       lines.push('')
       for (const item of reviewLog) {
-        lines.push(`第 ${item.attempt} 轮：${item.satisfied ? '✓ 满意' : '✗ 不满意'} · 评分 ${item.score}/10`)
+        lines.push(`第 ${item.attempt} 轮：${item.satisfied ? '✓ 满意' : '✗ 不满意'} · 评分 ${item.score}/10${item.degraded ? '（降级）' : ''}`)
         if (item.feedback) lines.push(`  反馈：${item.feedback}`)
         if (item.new_prompt) lines.push(`  重画提示词：${item.new_prompt}`)
+        if (Array.isArray(item.dimensions) && item.dimensions.length > 0) {
+          for (const d of item.dimensions) {
+            const conf = d.confidence != null ? ` · 置信 ${Number(d.confidence).toFixed(2)}` : ''
+            lines.push(`    ${d.label ?? d.name}：${d.score ?? '?'}/10${conf}`)
+            if (d.issue) lines.push(`      问题：${d.issue}`)
+          }
+        }
       }
       if (!satisfied) lines.push(`\n已达到最大重试 ${maxAttempts} 次，下面是最后一次的图。`)
+      lines.push('\n说明：维度评分来自审图模型，仅供参考，不是绝对客观的质量指标。')
 
       // 只复制最终那张（被否掉的草稿不落地），目录取值与 comfy_result 一致
       const requested = typeof args.save_to === 'string' ? args.save_to.trim() : ''
@@ -4148,7 +4252,10 @@ export function apply(ctx, config) {
         }
 
         // P2 跨来源同图去重：优先按 structure_hash 命中（graph/path/prompt_id 同图同身份），
-        // 找不到再按 source_hash 兼容旧档案。命中就更新原档案（保留 experiences / 修订记录）。
+        // 找不到再按 source_hash 兼容旧档案。但 source_hash 命中而 structure_hash 不同
+        // 意味着「同名但结构已变」，不能复用旧 workflow_id（否则 id 与 structure_hash 的
+        // 派生关系破裂，后续 findByStructureHash 查不到）。此时 source_hash 命中的旧档案
+        // 只用于保留 experiences/修订历史，workflow_id 仍用新结构派生值。
         const probe = buildRecord({
           sourceInput, parsed, inspection, source,
           knowledge: args.knowledge ?? {},
@@ -4159,7 +4266,15 @@ export function apply(ctx, config) {
         let existing = null
         try {
           existing = await knowledgeStore.findByStructureHash(probe.record.fingerprints.structure_hash)
-          if (!existing) existing = await knowledgeStore.findBySourceHash(probe.record.fingerprints.source_hash)
+          if (!existing) {
+            const bySource = await knowledgeStore.findBySourceHash(probe.record.fingerprints.source_hash)
+            // 只有结构也一致时才复用旧 id；否则保留旧 experiences 但换新 id
+            if (bySource && bySource.fingerprints?.structure_hash === probe.record.fingerprints.structure_hash) {
+              existing = bySource
+            } else if (bySource) {
+              existing = { ...bySource, workflow_id: probe.record.fingerprints.workflow_id }
+            }
+          }
         } catch { /* 知识库不可用会在 upsert 时明确报错 */ }
         if (existing) probe.record.workflow_id = existing.workflow_id
 
@@ -4356,6 +4471,231 @@ export function apply(ctx, config) {
             '每次反馈都作为独立事件追加，不覆盖历史；completed 不会自动变成 approved。',
           ].filter(Boolean).join('\n'),
         }
+      }
+    },
+  })
+
+  // ── 13. comfy_workflow_recommend ────────────────────────────────────────
+  registerComfyTool({
+    name: 'comfy_workflow_recommend',
+    description:
+      '根据自然语言绘图需求推荐工作流：识别任务类型（文生图/图生图/局部重绘/放大/参考图编辑），'
+      + '结合已学工作流（comfy_learn 知识库）与任务类型，给出候选与推荐理由。'
+      + '推荐 ≠ 可直接执行：执行前仍需 comfy_workflow_validate 做依赖预检。',
+    parameters: params({
+      task: s('绘图需求描述（自然语言），如「把这张图放大到 2 倍且不糊」「去掉照片里的水印」'),
+      limit: i('最多返回几个候选，默认 5，最多 10'),
+    }, ['task']),
+    output: output(),
+    isConcurrencySafe: () => true,
+    async execute(args, exec) {
+      const signal = exec.signal
+      if (typeof args.task !== 'string' || args.task.trim().length === 0) {
+        throw new Error('必须给 task（绘图需求描述）')
+      }
+      const limit = Math.max(1, Math.min(10, args.limit ?? 5))
+      const taskClass = classifyTask(args.task)
+      const lines = [
+        `任务类型：${taskClass.primary}（置信度 ${taskClass.confidence}）`,
+        taskClass.types.length > 1 ? `候选类型：${taskClass.types.join('、')}` : '',
+      ].filter(Boolean)
+
+      // 已学工作流召回（知识库是推荐的「历史表现」来源）
+      let recalled = []
+      try {
+        const entries = await knowledgeStore.list()
+        const records = []
+        for (const e of entries) {
+          const rec = await knowledgeStore.get(e.workflow_id).catch(() => null)
+          if (rec) records.push(rec)
+        }
+        recalled = rankForRecall(records, args.task, limit)
+      } catch {
+        recalled = []
+      }
+
+      lines.push('', '■ 候选工作流（按相关度 + 历史表现排序）：')
+      if (recalled.length === 0) {
+        lines.push('  - 知识库里暂无匹配的已学工作流。可：')
+        lines.push(`    · 按任务类型「${taskClass.primary}」直接用 comfy_run（template / graph）`)
+        lines.push('    · 先 comfy_inspect 分析一份工作流再 comfy_learn learn 存进知识库')
+      }
+      for (const r of recalled) {
+        const rec = r.record
+        lines.push(`  - ${rec.name || rec.workflow_id} · 评分 ${r.score.toFixed(1)}`)
+        if (r.matched_reasons.length > 0) lines.push(`    理由：${r.matched_reasons.join('；')}`)
+        if (r.graph_available) lines.push('    Graph 可恢复')
+        else lines.push('    Graph 不可恢复（只有引用，执行前需重新获取工作流）')
+        const status = rec.learning_status ?? {}
+        lines.push(`    执行状态 ${status.execution_status ?? '?'} · 质量 ${status.quality_status ?? '?'}`)
+      }
+
+      lines.push('', `下一步：对选中的候选调用 comfy_workflow_validate 做依赖预检（会检查节点/连线/模型/LoRA 是否存在）。`)
+      lines.push('推荐只是建议，不代表可直接执行；模型、节点依赖以本机 object_info 为准。')
+      return { text: lines.join('\n') }
+    },
+  })
+
+  // ── 14. comfy_workflow_validate ─────────────────────────────────────────
+  registerComfyTool({
+    name: 'comfy_workflow_validate',
+    description:
+      '对一份工作流做兼容性预检：节点类型/连线/参数校验 + 模型/LoRA/VAE/文本编码器依赖检查。'
+      + '只读，绝不改图。工作流来源二选一：graph（内联 API 图）或 workflow_id（知识库里的档案，能恢复 Graph 才检）。',
+    parameters: params({
+      graph: { type: 'object', additionalProperties: true, description: '内联 API 格式工作流 { "1": { class_type, inputs } }' },
+      workflow_id: s('知识库里已学工作流的 id（优先用这个，会尝试恢复 Graph）'),
+    }),
+    output: output(),
+    isConcurrencySafe: () => true,
+    async execute(args, exec) {
+      const signal = exec.signal
+      let graph = args.graph
+      let source = 'graph'
+      if (!graph && args.workflow_id) {
+        source = `workflow_id ${args.workflow_id}`
+        try {
+          const rec = await knowledgeStore.get(String(args.workflow_id).trim())
+          if (!rec) throw new Error(`知识库里没有 ${args.workflow_id}`)
+          const resolved = await resolveWorkflowForLearning(rec, signal)
+          if (!resolved.graph) throw new Error('该档案的 Graph 不可恢复，请改用 graph 参数直接传入工作流')
+          graph = resolved.graph
+        } catch (error) {
+          throw new Error(`取工作流失败：${error?.message ?? error}`)
+        }
+      }
+      if (!graph) throw new Error('必须给 graph 或 workflow_id（二选一）')
+
+      let parsed
+      try {
+        parsed = parseWorkflow(graph)
+      } catch (error) {
+        throw new Error(`工作流解析失败：${error?.message ?? error}`)
+      }
+
+      // 依赖检查：从图里抽模型/LoRA，再查本机清单
+      const profile = profileWorkflow(parsed.graph)
+      let index = null
+      try {
+        index = await client.modelIndex({ signal })
+      } catch { /* 离线时依赖检查降级为「未连本机」 */ }
+      let deps = null
+      if (index) {
+        deps = checkDependencies(index, {
+          unet: profile.models[0] ?? '',
+          loras: profile.loras,
+        })
+      }
+      const verdict = validateWorkflow(parsed.graph, deps)
+
+      const lines = [`校验来源：${source}`, `结论：${verdict.ok ? '✓ 可用' : '✗ 有问题（见下）'}`]
+      if (!index) lines.push('（本机 ComfyUI 连不上，模型/LoRA 依赖未检，只做了结构校验）')
+      lines.push('')
+      for (const issue of verdict.issues) {
+        lines.push(`  [${issue.level === 'error' ? '错误' : issue.level === 'warn' ? '警告' : 'OK'}] ${issue.message}`)
+      }
+      if (verdict.issues.length === 0) lines.push('  未发现结构或依赖问题。')
+      lines.push('', '结构诊断（inspectWorkflow 原样）：')
+      const diag = verdict.diagnostics ?? []
+      if (diag.length === 0) lines.push('  无')
+      else for (const d of diag) lines.push(`  - ${d.message ?? JSON.stringify(d)}`)
+      return { text: lines.join('\n') }
+    },
+  })
+
+  // ── 15. comfy_workflow_repair ───────────────────────────────────────────
+  registerComfyTool({
+    name: 'comfy_workflow_repair',
+    description:
+      '对工作流做**保守**修复：只做明确可逆的窄修复（补 SaveImage 输出节点、补 KSampler 的 scheduler 默认、移除断链）。'
+      + '不改节点类型、不改连线语义、不猜参数；复杂/未知问题只给建议。返回修复后的图与改动清单。',
+    parameters: params({
+      graph: { type: 'object', additionalProperties: true, description: '内联 API 格式工作流 { "1": { class_type, inputs } }' },
+    }, ['graph']),
+    output: output(),
+    isConcurrencySafe: () => true,
+    async execute(args) {
+      if (!args.graph) throw new Error('必须给 graph（API 格式工作流）')
+      let parsed
+      try {
+        parsed = parseWorkflow(args.graph)
+      } catch (error) {
+        throw new Error(`工作流解析失败：${error?.message ?? error}`)
+      }
+      const result = repairWorkflow(parsed.graph)
+      const lines = [
+        `修复结果：${result.repaired ? `做了 ${result.changes.length} 处保守修复` : '无需修复'}`,
+      ]
+      for (const c of result.changes) lines.push(`  - ${c}`)
+      if (result.suggestions.length > 0) {
+        lines.push('', '需要人工处理（不自动改）：')
+        for (const s of result.suggestions) lines.push(`  - ${s}`)
+      }
+      return {
+        text: lines.join('\n'),
+        repairedGraph: result.graph,
+        changes: result.changes,
+        suggestions: result.suggestions,
+      }
+    },
+  })
+
+  // ── 16. comfy_prompt ────────────────────────────────────────────────────
+  registerComfyTool({
+    name: 'comfy_prompt',
+    description:
+      '把自然语言编译成结构化绘图需求 + 正负提示词。确定性抽取（主体/动作/服装/环境/构图/光照/画风），'
+      + '可指定模型系列与 LoRA 触发词，做冲突检测与版本管理。'
+      + '不改写创作意图：用户用引号标出的关键要求原样保留；提取不出的标低置信。',
+    parameters: params({
+      text: s('自然语言绘图需求，如「画一个穿女仆装的女孩，暖色台灯，全身，动漫风」'),
+      family: s('模型系列（sdxl/flux/sd3/sd15/hunyuan/cascade/unknown），省略按 sdxl 处理'),
+      triggers: { type: 'array', items: { type: 'string' }, description: 'LoRA 触发词列表，自动合并去重进正面提示词' },
+      preserve: { type: 'array', items: { type: 'string' }, description: '用户明确要求原样保留的片段（不参与改写）' },
+    }, ['text']),
+    output: output(),
+    isConcurrencySafe: () => true,
+    async execute(args) {
+      if (typeof args.text !== 'string' || args.text.trim().length === 0) {
+        throw new Error('必须给 text（自然语言绘图需求）')
+      }
+      const result = compilePrompt(args.text, {
+        family: typeof args.family === 'string' ? args.family : 'sdxl',
+        triggers: Array.isArray(args.triggers) ? args.triggers : [],
+        preserve: Array.isArray(args.preserve) ? args.preserve : [],
+      })
+      const req = result.requirement
+      const lines = [
+        '── 结构化需求 ──',
+        `主体：${req.subject || '（未识别）'}`,
+        `动作：${req.action || '（未识别）'}`,
+        `服装：${req.outfit || '（未识别）'}`,
+        `环境：${req.environment || '（未识别）'}`,
+        `构图：${req.composition || '（未识别）'}`,
+        `光照：${req.lighting || '（未识别）'}`,
+        `画风：${req.style || '（未识别）'}`,
+        req.preserve.length ? `保留片段：${req.preserve.join('、')}` : '',
+        '── 正面提示词 ──',
+        result.positive || '（空）',
+        '── 负面提示词 ──',
+        result.negative || '（空）',
+        `版本：${result.version}`,
+      ].filter(Boolean)
+      if (result.conflicts.length > 0) {
+        lines.push('', '── 冲突 ──', ...result.conflicts.map((c) => `  ! ${c}`))
+      }
+      if (result.warnings.length > 0) {
+        lines.push('', '── 提示 ──', ...result.warnings.map((w) => `  · ${w}`))
+      }
+      lines.push('', '说明：结构提取是确定性启发式，未命中的字段标「未识别」，绝不猜词替换你的原话。可直接把正面/负面提示词传给 comfy_run。')
+      return {
+        text: lines.join('\n'),
+        requirement: req,
+        positive: result.positive,
+        negative: result.negative,
+        version: result.version,
+        conflicts: result.conflicts,
+        warnings: result.warnings,
       }
     },
   })

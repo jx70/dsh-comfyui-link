@@ -28,10 +28,12 @@
 │   ctx.configForms.get('comfyui')               │
 │   hostFetch('/api/comfyui/vision-models')      │
 │   hostFetch('/api/comfyui/draw-models')        │
+│   hostFetch('/api/comfyui/lora-docs')          │
 │   hostFetch('/api/comfyui/workspace/snapshot') │
 │   hostFetch('/api/comfyui/workspace/workflow') │
 │   hostFetch('/api/comfyui/workspace/image')    │
 │   POST('/api/comfyui/workspace/submit')        │
+│   POST('/api/comfyui/workspace/delete')        │
 │   POST('/api/comfyui/pick-directory')          │
 │   ── 桌面端：__DSH_TRANSPORT__ / __DSH_DIRECTORY_PICKER__│
 └───────────────────────┬───────────────────────┘
@@ -39,14 +41,27 @@
 ┌───────────────────────▼───────────────────────┐
 │ index.js    Host 插件                          │
 │   export const name / inject / Config          │
-│   ctx.tools.register(...) × 10                 │
+│   ctx.tools.register(...) × 16                 │
 │   ctx.systemPrompt.section(...)                │
-│   ctx.connection.fetch.register(vision+draw+pick+workspace×4)│
+│   ctx.connection.fetch.register(...) × 9       │
+│   createJobManager()                            │
 └───────────────────────┬───────────────────────┘
-                        │ fetch
+                        │ fetch / 纯函数调用
 ┌───────────────────────▼───────────────────────┐
-│ lib/comfy.mjs   纯 HTTP 客户端 + 工作流构造    │
+│ lib/comfy.mjs        纯 HTTP 客户端 + 工作流构造 │
 │ lib/workspace-store.mjs  索引 / 参数写回 / 反查 │
+│ lib/workflow-knowledge-store.mjs  知识库持久化  │
+│ lib/learning.mjs      指纹 / 脱敏 / 排序 / 状态机 │
+│ lib/inspector.mjs     工作流语义分析（诊断）      │
+│ lib/format-adapter.mjs UI↔API 格式适配          │
+│ lib/capabilities.mjs  本机能力发现               │
+│ lib/safe-json-file.mjs 安全 JSON 读取           │
+│ lib/security.mjs      安全原语（原型污染/路径）   │
+│ lib/job-manager.mjs   统一任务管理               │
+│ lib/model-manager.mjs 模型与 LoRA 管理           │
+│ lib/workflow-engine.mjs 智能工作流引擎           │
+│ lib/prompt-compiler.mjs 提示词编译               │
+│ lib/vision-evaluator.mjs 视觉评估解析            │
 │   零 @deepseek-ai/* 依赖，可脱离 DSH 单跑      │
 └───────────────────────┬───────────────────────┘
                         │ HTTP
@@ -120,7 +135,7 @@ scope.effect(() => connection.fetch.register({
 
 `/api/comfyui/draw-models` 与审图那条的区别：它读的是 ComfyUI 的模型列表，所以会真的打一次 `client.modelIndex()`。ComfyUI 没跑时返回 502 + `{ok:false,error,folders:{}}`，前端据此显示「读不到 ComfyUI 模型清单」，下拉退化成只剩「自动」一项 —— 不会因为 ComfyUI 掉线把整个输入框卡住。
 
-**降级路径**：没有 `connection`（旧版宿主、或者极简 ctx）时只记一行日志就返回，12 个工具照常注册。设置页的下拉框会取不到清单，退化成「跟随当前会话模型」，绘图控件的下拉也只剩「自动」，输出目录只能在 profile 的 `cordis.patch.yml` 里配。这条路径由 `test/registration.test.mjs` 里的「删掉 ctx.connection 后 routes 为空但 tools.size 仍 12」钉住。
+**降级路径**：没有 `connection`（旧版宿主、或者极简 ctx）时只记一行日志就返回，16 个工具照常注册。设置页的下拉框会取不到清单，退化成「跟随当前会话模型」，绘图控件的下拉也只剩「自动」，输出目录只能在 profile 的 `cordis.patch.yml` 里配。这条路径由 `test/registration.test.mjs` 里的「删掉 ctx.connection 后 routes 为空但 tools.size 仍 16」钉住。
 
 ## 为什么「选择目录」要开一条 POST 路由，而且它会阻塞
 
@@ -473,6 +488,8 @@ matchLoraForPrompt(prompt, loras, docs) → 在 prompt 里找别名
 
 `ComfyError` 的 `detail` 保留原始响应体，方便在探针里断言，但**不进**给模型的文本。
 
+实际 `code` 共 8 个：`NETWORK` / `HTTP` / `GRAPH` / `TIMEOUT` / `CANCELLED` / `MODEL` / `OFFLINE` / `RESET`（另加响应体过大的 `TOO_LARGE`）。`OFFLINE` 由 `registerComfyTool` 统一转成「没在跑」的友好文案。
+
 ## 性能数字
 
 在一台消费级显卡上实测（仅作参考，不是承诺 —— 你的机器可能快也可能慢）：
@@ -482,6 +499,6 @@ matchLoraForPrompt(prompt, loras, docs) → 在 prompt 里找别名
 | `comfy_status` / `comfy_models` / `comfy_node` | 数十毫秒 |
 | 512×512 / 4 步出图 | 约 3 秒 |
 | 1024×1024 / 30 步出图 | 几十秒到两分钟 |
-| `npm test`（121 条纯单测） | 约 1 秒 |
+| `npm test`（339 条纯单测） | 约 2.5 秒 |
 
 所以 `comfy_result` 的 `wait_seconds` 要按尺寸给：512 给 30 就够，1024 给 120，多张按张数加。显存吃紧时 batch 保持 1，要腾地方用 `comfy_control free_vram`。

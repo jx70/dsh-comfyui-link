@@ -5,7 +5,13 @@
  *
  * 参数故意设得很小（512×512、4 步），只为验证链路，不追求画质。
  * 需要 ComfyUI 在跑（COMFY_URL，默认 http://127.0.0.1:8188），且服务端装了
- * 至少一组 diffusion_models / text_encoders / vae。
+ * 至少一组 diffusion_models / text_encoders / vae，或一个 checkpoints 整合包。
+ *
+ * 模型选择：默认优先用 checkpoints 里的整合包（一个文件自带 MODEL/CLIP/VAE，
+ * 不受三件套系列推断影响，机器上模型怎么换都不容易红）；没有整合包才退回
+ * 三件套自动推断。也可用环境变量显式指定，绕过自动推断：
+ *   COMFY_UNET=<扩散模型文件名>  COMFY_CLIP=<文本编码器>  COMFY_VAE=<vae>
+ *   COMFY_CLIPTYPE=<stable_diffusion|sdxl|flux|sd3|...>
  * ============================================================================
  */
 import { mkdtemp, readdir, rm } from 'node:fs/promises'
@@ -62,9 +68,10 @@ const outDir = await mkdtemp(join(tmpdir(), 'comfy-e2e-'))
 console.log(`· ComfyUI ${comfyUrl()}`)
 console.log(`· 另存目录 ${outDir}`)
 
-// 1) 提交
+// 1) 提交 —— 模型选择：环境变量显式指定 > checkpoints 整合包 > 三件套自动推断。
+// 整合包优先是因为它不受「扩散模型系列 → CLIP/VAE 推断」影响，换模型也不容易红。
 const run = registered.get('comfy_run')
-const submitted = await run.execute({
+const runArgs = {
   mode: 'template',
   prompt: 'a tiny teal cube floating above a dark desk, soft studio light, product photo',
   width: 512,
@@ -73,7 +80,24 @@ const submitted = await run.execute({
   batch: 1,
   seed: 1234567,
   title: '插件端到端测试',
-}, makeExec())
+}
+if (process.env.COMFY_UNET) {
+  runArgs.unet = process.env.COMFY_UNET
+  if (process.env.COMFY_CLIP) runArgs.clip = process.env.COMFY_CLIP
+  if (process.env.COMFY_VAE) runArgs.vae = process.env.COMFY_VAE
+  if (process.env.COMFY_CLIPTYPE) runArgs.clipType = process.env.COMFY_CLIPTYPE
+} else {
+  // 探测 checkpoints：有整合包就显式指定第一个（自动推断优先 diffusion_models，
+  // 反而会绕开整合包，所以这里先探测）。
+  try {
+    const { createClient } = await import('../lib/comfy.mjs')
+    const client = createClient({ baseUrl: comfyUrl() })
+    const idx = await client.modelIndex({ signal: AbortSignal.timeout(10_000) })
+    const ckpt = Array.isArray(idx.checkpoints) && idx.checkpoints[0]
+    if (ckpt) runArgs.unet = ckpt
+  } catch { /* 探测失败就走三件套自动推断 */ }
+}
+const submitted = await run.execute(runArgs, makeExec())
 console.log('\n[comfy_run]')
 console.log(submitted.text)
 

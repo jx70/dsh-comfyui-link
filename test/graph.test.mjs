@@ -479,6 +479,23 @@ test('strict：认不出模型系列且没指定 clipType → 报错，不用 st
   assert.equal(ok.vae, 'v1')
 })
 
+test('strict：认不出模型系列的报错给出可操作的三选一解决路径（不吞错、不猜模型）', () => {
+  const index = { diffusion_models: ['anima-base-v1.0.safetensors'], text_encoders: ['t1'], vae: ['v1'] }
+  assert.throws(
+    () => resolveModels(index, { unet: 'anima-base-v1.0.safetensors', strict: true }),
+    (error) => {
+      assert.ok(error instanceof ComfyError)
+      assert.equal(error.code, 'MODEL')
+      // 三个可操作路径都必须在报错里说清楚，且仍带「不换模型」声明
+      assert.match(error.message, /自动|选「自动」|本机默认/)
+      assert.match(error.message, /clipType/)
+      assert.match(error.message, /mode="graph"/)
+      assert.match(error.message, /没有换模型/)
+      return true
+    },
+  )
+})
+
 test('strict：指定模型且配套齐全 → 正常返回，不影响成功路径', () => {
   const index = {
     diffusion_models: ['Illustrious-XL-v2.0.safetensors'],

@@ -57,20 +57,22 @@ const historyWithImage = {
   },
 }
 
-test('normalizeStatus：各版本状态归一到终态/中间态', () => {
+test('normalizeStatus：各版本状态归一到统一枚举（queued/running/succeeded/failed/cancelled）', () => {
   const n = plugin.normalizeStatus
-  assert.equal(n('success'), 'completed')
-  assert.equal(n('COMPLETED'), 'completed')
+  assert.equal(n('success'), 'succeeded')
+  assert.equal(n('COMPLETED'), 'succeeded')
   assert.equal(n('error'), 'failed')
   assert.equal(n('execution_error'), 'failed')
   assert.equal(n('interrupted'), 'cancelled')
   assert.equal(n('execution_interrupted'), 'cancelled')
-  assert.equal(n('in_progress'), 'in_progress')
-  assert.equal(n('running'), 'in_progress')
+  assert.equal(n('in_progress'), 'running')
+  assert.equal(n('running'), 'running')
+  assert.equal(n('queued'), 'queued')
+  assert.equal(n('pending'), 'queued')
   assert.equal(n('brand_new_status'), 'brand_new_status')
 })
 
-test('正常路径：pending → in_progress → completed 正常结束', async () => {
+test('正常路径：queued → running → succeeded 正常结束', async () => {
   const client = createClient({ baseUrl: BASE, timeoutMs: 1000 })
   const waiter = plugin.createJobWaiter(client, { pollMs: 5, maxWaitSeconds: 5 })
   await withFetch({
@@ -78,7 +80,7 @@ test('正常路径：pending → in_progress → completed 正常结束', async 
   }, async () => {
     const r = await waiter(PROMPT, { signal: AbortSignal.timeout(2000), deadline: Date.now() + 2000 })
     assert.equal(r.reason, 'finished')
-    assert.equal(r.job.status, 'completed')
+    assert.equal(r.job.status, 'succeeded')
   })
 })
 
@@ -91,7 +93,7 @@ test('状态消失但 history 有记录：视为完成，不空转', async () =>
   }, async (counts) => {
     const r = await waiter(PROMPT, { signal: AbortSignal.timeout(2000), deadline: Date.now() + 2000 })
     assert.equal(r.reason, 'finished')
-    assert.equal(r.job.status, 'completed')
+    assert.equal(r.job.status, 'succeeded')
     assert.ok(counts['/api/jobs/p-k37'] >= 1)
   })
 })

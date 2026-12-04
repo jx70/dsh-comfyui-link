@@ -30,8 +30,8 @@ npm install
 
 ```
 .
-├── index.js                Host 插件：12 个工具 + 系统提示 + 四条路由（三条 GET + 一条 POST）+ Config
-├── client.js               浏览器半端：设置页（settings.section）+ 绘图控件（conversation.input.left）+ 桌面端两条 preload 桥
+├── index.js                Host 插件：16 个工具 + 系统提示 + 九条路由（六条 GET + 三条 POST）+ Config
+├── client.js               浏览器半端：设置页（settings.section）+ 绘图控件（conversation.input.left）+ 会话视图（conversation.view）+ 桌面端两条 preload 桥
 ├── lib/comfy.mjs           纯 HTTP 客户端 + 工作流构造（零宿主依赖）
 ├── lib/inspector.mjs       工作流语义核心（纯函数，只吃 API 图）
 ├── lib/format-adapter.mjs  UI ↔ API 格式适配（不绑 widgets_values）
@@ -39,21 +39,40 @@ npm install
 ├── lib/workspace-store.mjs 生成历史旁侧索引（prompt-index.jsonl）
 ├── lib/workflow-knowledge-store.mjs comfy_learn 的持久化知识库（原子写 / 指纹 / 并发队列）
 ├── lib/learning.mjs        comfy_learn 的知识管理纯函数（指纹 / 校验 / 脱敏 / 排序 / 状态机）
+├── lib/safe-json-file.mjs  工作流 JSON 路径的安全读取（白名单 / 拒符号链接）
+├── lib/security.mjs        安全原语（原型污染 / 文件名 / 子目录 / 日志脱敏）
+├── lib/job-manager.mjs     统一任务管理（状态机 / 并发上限 / 失败重试）
+├── lib/model-manager.mjs   模型与 LoRA 管理（架构识别 / 兼容性 / 依赖检查）
+├── lib/workflow-engine.mjs 智能工作流引擎（任务识别 / 校验 / 保守修复）
+├── lib/prompt-compiler.mjs 提示词编译（结构化抽取 / 触发词 / 冲突 / 版本）
+├── lib/vision-evaluator.mjs 视觉评估（8 维解析 / 降级）
 ├── cordis.patch.yml        静态默认配置（baseUrl）+ 「绘图模式」preset 声明
 ├── locale/{zh,en}.json     插件名与描述的本地化
 ├── icon.svg                设置页图标
 ├── test/
 │   ├── helpers/fake-ctx.mjs  假 ctx（tools / systemPrompt / connection / llm / attachments）
-│   ├── graph.test.mjs        工作流构造与 HTTP 客户端（27 条）
-│   ├── registration.test.mjs 注册形状、开关拦截、四条路由、save_to（33 条）
-│   ├── config.test.mjs       配置 schema + preset 声明 + 去本地化守护 + 包名守护 + 桌面桥 + 整合包 + 控件配色 + 卡片化（29 条）
+│   ├── graph.test.mjs        工作流构造与 HTTP 客户端（39 条）
+│   ├── registration.test.mjs 注册形状、开关拦截、路由、save_to（45 条）
+│   ├── config.test.mjs       配置 schema + preset 声明 + 去本地化守护 + 包名守护 + 桌面桥 + 整合包 + 控件配色 + 卡片化（31 条）
+│   ├── capabilities.test.mjs 能力反查 / 模型标签 / 节点搜索（12 条）
+│   ├── offline-k35.test.mjs  离线统一文案（10 条）
+│   ├── polling-k37.test.mjs  轮询状态归一 / 超时 / 丢失 / 取消（7 条）
 │   ├── output.test.mjs       输出目录解析、重名不覆盖、复制落盘（4 条）
-│   ├── lora-docs.test.mjs    LoRA 提示词文档的打分、三档选择、子目录扫描、深度上限与同目录摆放（18 条）
+│   ├── lora-docs.test.mjs    LoRA 提示词文档的打分、三档选择、子目录扫描、深度上限与同目录摆放（39 条）
 │   ├── inspector.test.mjs    节点分类 / 连线 / 诊断 / 可改参数（7 条）
-│   ├── format-adapter.test.mjs 双格式识别 / 误映射回归 / 子图（12 条）
-│   ├── workspace-view.test.mjs  生成历史旁侧索引与四条路由
+│   ├── format-adapter.test.mjs 双格式识别 / 误映射回归 / 子图（14 条）
+│   ├── workspace-view.test.mjs  生成历史旁侧索引与路由（22 条）
 │   ├── workflow-knowledge-store.test.mjs 知识库持久化：初始化 / 损坏恢复 / 原子写 / 并发 / 上限（11 条）
 │   ├── learning.test.mjs     comfy_learn 五 action 的端到端行为与纯函数（17 条）
+│   ├── security.test.mjs     readSafeJsonFile / 脱敏 / provenance / 去重（15 条）
+│   ├── security-layer.test.mjs 安全原语 / 原型污染回归（8 条）
+│   ├── job-manager.test.mjs 状态机 / 并发上限 / 重试授权（9 条）
+│   ├── model-manager.test.mjs 架构识别 / 兼容 / 依赖（6 条）
+│   ├── workflow-engine.test.mjs 任务识别 / 校验 / 保守修复（7 条）
+│   ├── prompt-compiler.test.mjs 结构化抽取 / 触发词 / 冲突 / 版本（8 条）
+│   ├── vision-evaluator.test.mjs 多维解析 / 降级（9 条）
+│   ├── comfy-review.test.mjs 重画循环 / 满意即停 / 降级（5 条）
+│   ├── comfy-control.test.mjs 四 action / 结果取图成功路径（5 条）
 │   └── picker.test.mjs       原生文件夹选择框的纯函数与 POST 路由（9 条）
 ├── scripts/
 │   ├── env.mjs               所有脚本的环境入口（唯一允许读环境变量的地方）
@@ -63,7 +82,7 @@ npm install
 │   ├── probe-route.mjs       假 ctx 验模型筛选
 │   ├── probe-http.mjs        真打 HTTP 验路由在栅栏内
 │   ├── probe-client-bundle.mjs 验浏览器拿到的 bundle
-│   ├── probe-features.mjs    四个功能开关的实际拦截
+│   ├── probe-features.mjs    功能开关的实际拦截
 │   └── sync-github.ps1       推 GitHub 的一条命令
 └── docs/
     ├── DESIGN.md
@@ -75,7 +94,7 @@ npm install
 ## 跑测试
 
 ```bash
-npm test          # 121 条纯单测，约 1 秒
+npm test          # 339 条纯单测，约 2.5 秒
 npm run smoke     # 假 ctx 跑一遍 apply()，用宿主真 schema 校验器检查
 ```
 
@@ -114,8 +133,8 @@ node --test test/lora-docs.test.mjs
 | `npm run selftest` | ✓ | | | 绕开插件直接打 ComfyUI |
 | `npm run e2e` | ✓ | | | 真出图全链路（512×512 / 4 步） |
 | `npm run probe:route` | | | | 假 ctx 验「能看图的模型」筛选 |
-| `npm run probe:http` | | ✓ | ✓ | 真打四条路由：带 cookie 200 / 不带 401 / 不存在 404 |
-| `npm run probe:bundle` | | ✓ | ✓ | 浏览器拿到的 client.js 里确有新代码（25 项标记） |
+| `npm run probe:http` | | ✓ | ✓ | 真打路由：带 cookie 200 / 不带 401 / 不存在 404 |
+| `npm run probe:bundle` | | ✓ | ✓ | 浏览器拿到的 client.js 里确有新代码（23 项标记） |
 | `npm run probe:features` | ✓ | | | template / img2img / LoRA / upscale + 开关拦截 |
 
 「需要凭据」的两个探针拿不到凭据时会**跳过并 exit 0**，所以别人的机器上跑它们不会红一片。
@@ -124,7 +143,7 @@ node --test test/lora-docs.test.mjs
 
 - **`probe-route`**：给假 `llm` 三个 provider（两个能看图、一个纯文本），断言路由只留下能看图的模型、纯文本的被剔掉；再让 `llm` 抛异常，断言返回 500。它不碰网络，纯逻辑。
 - **`probe-http`**：真起一个 `Request` 打 `DSH_BASE` 上的路由。这条探针的价值在于**证明路由真的在信任栅栏内部** —— 如果哪天误改成 `webServer.register`，带 cookie 也不会是 200，这条会立刻红。它还顺带用「GET 打 pick-directory 得 404、POST 坏 JSON 得 400、POST 不带 cookie 得 401」钉住 POST 路由的方法匹配与鉴权，全程不弹窗。
-- **`probe:bundle`**：抓 DSH 首页 HTML，从里面找出 comfyui 的 client bundle URL，下载回来断言 25 项标记：`ModelPicker`、`DrawBar`、`data-comfy-select`、`/api/comfyui/vision-models`、`/api/comfyui/draw-models`、`/api/comfyui/lora-docs`、`/api/comfyui/pick-directory`、`conversation.input.left`、`data-comfy-btn`、`outputDirHint`、`data-comfy-path`、`data-comfy-clear`、`data-comfy-pick`、`data-comfy-lora-docs`、`data-comfy-doc-count`、`drawGroupUnet`、`drawGroupCheckpoint`、`[data-comfy-mini] option`、`__DSH_TRANSPORT__`、`__DSH_DIRECTORY_PICKER__`、`reviewNote`、`data-comfy-sec-head`、`data-comfy-sub`、`data-comfy-savebar`，以及两件**必须已经消失**的东西 —— 设置页的 `loraHint`、输出目录手填框的 `data-comfy-inline`。它防的是「源码改了但浏览器加载的还是旧的」——客户端 bundle 有构建缓存，这条能立刻发现。
+- **`probe:bundle`**：抓 DSH 首页 HTML，从里面找出 comfyui 的 client bundle URL，下载回来断言 23 项标记：`ModelPicker`、`DrawBar`、`data-comfy-select`、`/api/comfyui/vision-models`、`/api/comfyui/draw-models`、`/api/comfyui/lora-docs`、`/api/comfyui/pick-directory`、`conversation.input.left`、`data-comfy-btn`、`outputDirHint`、`data-comfy-path`、`data-comfy-clear`、`data-comfy-pick`、`data-comfy-lora-docs`、`data-comfy-doc-count`、`drawGroupUnet`、`drawGroupCheckpoint`、`[data-comfy-mini] option`、`__DSH_TRANSPORT__`、`__DSH_DIRECTORY_PICKER__`、`data-comfy-sec-head`、`data-comfy-sub`、`data-comfy-savebar`，以及三件**必须已经消失**的东西 —— 设置页的 `loraHint`、输出目录手填框的 `data-comfy-inline`、字数预算框的 `data-comfy-budget`。它防的是「源码改了但浏览器加载的还是旧的」——客户端 bundle 有构建缓存，这条能立刻发现。
 - **`probe-http`**（续）：除三条原有路由外还打 `/api/comfyui/lora-docs` —— 带 cookie 200、不带 cookie 401，两者都必须成立；没配目录时正文是 `{ok:true,dir:'',count:0,promptish:0,docs:[]}`，即「一个文件都不读」这条边界在 HTTP 层也看得见；配了目录时会打印候选数、其中几篇像提示词，以及前几篇的 `rel` 路径。
 - **`probe-features`**：真出图。它会把 `index.js` import 两次（第二次带 `?off=<时间戳>` 绕开 ESM 缓存），一次全开关关着验拦截、一次开着验真跑（开的是 `draw:{unet:'',lora:true}`，即对话栏那颗胶囊的等价配置）。LoRA 段需要 `COMFY_LORA` 指定一个真实文件名，没设就跳过 —— 不能硬编码某个 LoRA 名，别人的机器上没有。
 
@@ -185,7 +204,7 @@ presentCall  presentResult  projectContent  finalizeContent  deferLoading
 
 ### 模型清单路由不能用 webServer.register
 
-DSH 把整个 `/api` 前缀挂在 connection 的信任栅栏后面，自己挂会被外层前缀路由先吃掉，表现是永远 401。必须走 `ctx.connection.fetch.register`（本插件有三条：`GET /api/comfyui/vision-models`、`GET /api/comfyui/draw-models`、`POST /api/comfyui/pick-directory`）。详见 [DESIGN.md](./DESIGN.md#为什么模型清单必须由宿主开路由)。
+DSH 把整个 `/api` 前缀挂在 connection 的信任栅栏后面，自己挂会被外层前缀路由先吃掉，表现是永远 401。必须走 `ctx.connection.fetch.register`（本插件有九条：`GET /api/comfyui/vision-models`、`GET /api/comfyui/draw-models`、`GET /api/comfyui/lora-docs`、`POST /api/comfyui/pick-directory`、`GET /api/comfyui/workspace/snapshot`、`GET /api/comfyui/workspace/workflow`、`GET /api/comfyui/workspace/image`、`POST /api/comfyui/workspace/submit`、`POST /api/comfyui/workspace/delete`）。详见 [DESIGN.md](./DESIGN.md#为什么模型清单必须由宿主开路由)。
 
 ### 桌面端：两条 preload 桥 + 一个路径约定
 
