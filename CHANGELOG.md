@@ -3,7 +3,19 @@
 All notable changes to this project are documented here.
 格式按 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号按 [SemVer](https://semver.org/lang/zh-CN/)。
 
+## [2.0.1] - 2026-12-05
+
+### 修复（CI 符号链接 / Windows 路径）
+
+- **符号链接防护失效（P0 安全缺陷）**：`lib/safe-json-file.mjs` 此前先 `realpath()` 再 `lstat()`，符号链接被解析成目标文件后 `isSymbolicLink()` 恒为 false，导致「拒绝符号链接指向的文件」防护形同虚设。改为在 `realpath` 之前先对用户给的原始路径 `lstat()` 判符号链接。CI 的 ubuntu/windows 双平台符号链接测试由失败转通过。
+- **Windows 删除越界误判**：`lib/workspace-store.mjs` 的 `removeImage` 越界校验里，`target` 与 `root` 未做同一套路径规范化。Windows CI 的 `tmpdir()` 带 8.3 短名（如 `RUNNER~1`），文件存在时 `realpath` 展开成长名、不存在时退回短名，`startsWith` 长短名/大小写不一致会把「就在 output 根内」误判成越界。新增 `canonicalPath`（对最深存在的祖先做 realpath 再拼回不存在的尾部），root/temp/target 三者统一规范化后再比较。
+
+### 测试
+
+- CI（ubuntu-24.04 × node 22/24、windows-latest × node 22/24）4 个 job 全部通过；本机 `npm test` 350 通过 / 0 失败 / 1 跳过（跳过项为本机无管理员/开发者模式无法创建符号链接）。
+
 ## [Unreleased]
+
 
 ### 发布修正（最终验收整改）
 
