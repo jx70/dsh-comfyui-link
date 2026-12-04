@@ -78,7 +78,7 @@ DSH Settings → ComfyUI Bridge. Edits collect as a draft; **Save** writes them 
 | | `upscale.enabled` | off | Blocks `comfy_upscale` when off |
 | Output | `dir` | empty | Copy destination; empty keeps images in ComfyUI's own output. Picker button only, no text input |
 | LoRA docs | `dir` | empty | Prompt document folder; empty reads nothing |
-| | `maxChars` | 4000 | Max characters merged per doc (200–20000) |
+| | `maxChars` | 10000 | Max characters merged per doc (no settings option; prompt must not exceed 10,000 characters) |
 
 Switches ship off on purpose: install and generate immediately, opt in to the rest. `save_to` overrides per call; existing files get a `-1` / `-2` suffix instead of being overwritten.
 

@@ -795,7 +795,7 @@ test('describeDrawConfig：把「模型 / LoRA 开关 / 文档目录」讲成模
   // 用户已经选定了模型，就必须说清「传 unet 也不会覆盖」—— 否则模型会以为能自己换
   assert.match(fixed, /不会覆盖/)
   assert.match(fixed, /LoRA：允许挂/)
-  assert.match(fixed, /字数预算 4000/)
+  assert.match(fixed, /字数上限 4000/)
 
   const auto = describeDrawConfig(
     { draw: { unet: '', lora: false }, loraDocs: { dir: '', maxChars: 4000 } },

@@ -5,6 +5,10 @@ All notable changes to this project are documented here.
 
 ## [Unreleased]
 
+## [1.16.0] - 2026-12-04
+
+- **设置页移除「字数预算」选项，默认一万字**：LoRA 提示词分区不再有数字输入框；字数上限固定 10000（`loraDocs.maxChars`），并在该分区留一行小字「提示词字数不要超过1万」。schema 仍保留 200–20000 的范围以防 profile 里的旧覆盖值让插件加载失败；`describeDrawConfig` 的「字数预算」措辞改为「字数上限」。测试与 bundle 探针同步改为「控件已删、小字提示在」。
+
 ## [1.15.0] - 2026-11-28
 
 主题 **Knowledge Reliability**：修复 `comfy_learn` 知识系统在隐私、路径、一致性、恢复与并发上的问题。

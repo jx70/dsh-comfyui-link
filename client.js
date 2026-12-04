@@ -59,8 +59,7 @@ window.__ModuleLoader__.load({
         loraDocsDir: '提示词目录',
         loraDocsHint: '可混放角色/画风/tag 文档，文件名不必对齐；留空不读',
         loraDocsEmpty: '没选（不读提示词文档）',
-        loraDocsBudget: '字数预算',
-        loraDocsBudgetHint: '每篇最多并入多少字（200–20000），超了在换行处收口',
+        loraDocsBudgetHint: '提示词字数不要超过1万',
         loraDocsFound: '已识别 {n} 篇候选（{m} 篇像提示词）',
         loraDocsReadFailed: '读不了这个目录',
         pick: '选择',
@@ -211,8 +210,7 @@ window.__ModuleLoader__.load({
         loraDocsDir: 'Prompt directory',
         loraDocsHint: 'Mix character/style/tag docs; names need not match; empty = none',
         loraDocsEmpty: 'Not chosen (no prompt documents are read)',
-        loraDocsBudget: 'Character budget',
-        loraDocsBudgetHint: 'Max chars merged per doc (200–20000); cuts at line break',
+        loraDocsBudgetHint: 'Prompt must not exceed 10,000 characters',
         loraDocsFound: '{n} candidate(s) found ({m} look like prompts)',
         loraDocsReadFailed: 'Cannot read this directory',
         pick: 'Pick',
@@ -606,7 +604,7 @@ window.__ModuleLoader__.load({
           setDraft(null)
           if (v === null) return
           if (numeric && !Number.isFinite(v)) return
-          // 夹取范围由调用方给（maxAttempts 是 1–5，字数预算是 200–20000）
+          // 夹取范围由调用方给（审图重画次数是 1–5）
           onChange(numeric ? Math.max(min ?? 1, Math.min(max ?? 5, Math.round(v))) : v)
         },
       })
@@ -831,11 +829,10 @@ window.__ModuleLoader__.load({
       ['upscale', 'enabled'],
       ['output', 'dir'],
       ['loraDocs', 'dir'],
-      ['loraDocs', 'maxChars'],
     ]
 
     /* 数字字段清空时的回退值：宿主对越界值是硬拒绝，回退必须落在 schema 的 min/max 之内 */
-    const NUM_FALLBACK = { 'review.maxAttempts': 1, 'loraDocs.maxChars': 4000 }
+    const NUM_FALLBACK = { 'review.maxAttempts': 1 }
 
     function readPath(source, head, leaf) {
       const group = source ? source[head] : undefined
@@ -911,7 +908,7 @@ window.__ModuleLoader__.load({
         img2img: { enabled: pick('img2img', 'enabled') === true },
         upscale: { enabled: pick('upscale', 'enabled') === true },
         output: { dir: pick('output', 'dir') ?? '' },
-        loraDocs: { dir: pick('loraDocs', 'dir') ?? '', maxChars: pick('loraDocs', 'maxChars') ?? 4000 },
+        loraDocs: { dir: pick('loraDocs', 'dir') ?? '', maxChars: 10000 },
       }
 
       const ops = []
@@ -1120,18 +1117,8 @@ window.__ModuleLoader__.load({
                   onClick: () => { setDocsPickError(''); set('loraDocs', 'dir', '') },
                 }, t('outputClear'))
                 : null)),
-          // 字数上限：文档太长时决定喂多少，配小了会砍内容，配大了可能串味
-          h('div', { 'data-comfy-row': '', 'data-comfy-budget': '' },
-            h(TextRow, {
-              label: t('loraDocsBudget'),
-              note: t('loraDocsBudgetHint'),
-              numeric: true,
-              min: 200,
-              max: 20000,
-              value: view.loraDocs.maxChars,
-              disabled,
-              onChange: (v) => set('loraDocs', 'maxChars', v),
-            })),
+          // 字数上限固定在 1 万，设置页不再给输入框，只留一行小字提示
+          h('div', { 'data-comfy-note': '' }, t('loraDocsBudgetHint')),
           // 路径下面立刻反馈「识别到几篇候选、其中几篇像提示词」，选错目录能当场看出来
           docsInfo.status === 'error'
             ? h('div', { 'data-comfy-note': '', 'data-bad': '' }, `${t('loraDocsReadFailed')}：${docsInfo.error}`)

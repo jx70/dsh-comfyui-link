@@ -289,7 +289,7 @@ test('只读路由挂上 /api/comfyui/lora-docs，给设置页报「识别到几
   const body = await response.json()
   assert.equal(body.ok, true)
   assert.equal(body.dir, '')
-  assert.equal(body.maxChars, 4000)
+  assert.equal(body.maxChars, 10000)
   assert.equal(body.count, 0)
   assert.equal(body.promptish, 0)
   assert.deepEqual(body.docs, [])

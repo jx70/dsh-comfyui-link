@@ -107,8 +107,8 @@ export const Config = z.object({
   }).volatile(),
   loraDocs: z.object({
     dir: z.string().default('').description('LoRA 提示词文档目录；绝对路径直接用，相对路径相对 ComfyUI 的 output；留空＝不查文档'),
-    maxChars: z.number().step(1).min(200).max(20000).default(4000)
-      .description('一篇文档最多并入 prompt 多少字（200–20000）；超了按空行/换行/逗号边界收口，不切半个 tag'),
+    maxChars: z.number().step(1).min(200).max(20000).default(10000)
+      .description('一篇文档最多并入 prompt 多少字（默认 10000；设置页不提供该选项，提示词字数不要超过1万）；超了按空行/换行/逗号边界收口，不切半个 tag'),
   }).volatile(),
 })
 
@@ -224,7 +224,7 @@ function unwrapVolatile(value) {
  * 默认：review/img2img/upscale 全关闭；draw.unet 留空（用文件夹里第一个）、draw.lora 关闭；
  * draw.clipType/clip/vae 留空（按模型系列自动匹配）；
  * output.dir 留空（图就留在 ComfyUI 自己的 output 里，不额外复制）；
- * loraDocs.dir 留空（挂 LoRA 时不去找提示词文档），maxChars 默认 4000。
+ * loraDocs.dir 留空（挂 LoRA 时不去找提示词文档），maxChars 默认 10000。
  * @returns {{review:{enabled,provider,model,maxAttempts}, img2img:boolean, upscale:boolean, draw:{unet:string,lora:boolean,clipType:string,clip:string,vae:string}, output:{dir:string}, loraDocs:{dir:string,maxChars:number}}}
  */
 function readFeatureConfig(config) {
@@ -502,14 +502,14 @@ const LORA_MODEL_EXTS = new Set(['.safetensors', '.ckpt', '.pt', '.pth', '.bin',
 const LORA_DOC_MAX_DEPTH = 3
 /** 单篇文档超过这个字节数就跳过（提示词文档没有这么大） */
 const LORA_DOC_MAX_BYTES = 256 * 1024
-/** 并进 prompt 的提示词段默认最多多少字（设置页可改，见 Config.loraDocs.maxChars） */
-const LORA_DOC_MAX_CHARS = 4000
+/** 并进 prompt 的提示词段默认最多多少字（设置页不提供该选项，见 Config.loraDocs.maxChars） */
+const LORA_DOC_MAX_CHARS = 10000
 /** 字数上限的允许范围：太小等于不喂，太大就把整篇说明塞进 prompt */
 const LORA_DOC_CHARS_MIN = 200
 const LORA_DOC_CHARS_MAX = 20000
 /**
  * 按边界收口时，边界位置至少要占到上限的这个比例才用它。
- * 否则「最后一个逗号在 3 个字处」会把 4000 的预算浪费成 3 个字。
+ * 否则「最后一个逗号在 3 个字处」会把一万字的预算浪费成 3 个字。
  */
 const LORA_DOC_BOUNDARY_MIN_RATIO = 0.6
 /** 一次最多读多少篇来打分（目录里塞了几百篇时别把 IO 打满） */
@@ -628,7 +628,7 @@ export function extractPromptSection(text, { maxChars = LORA_DOC_MAX_CHARS } = {
 // ── 从文档里挑「真正的提示词段」 ─────────────────────────────────────────
 // 现实里的提示词文档很少只有 tag：前面是模型信息表、作者原话、拆解、踩坑清单，
 // 后面才是可以照抄的 tag 块。按顺序截前 N 字，等于优先喂散文、把真正该喂的挤到门外
-// （实测：4000 字预算下 一成多 是汉字，「可直接复制的完整 prompt」整段在门外）。
+// （实测：旧版 4000 字预算下 一成多 是汉字，「可直接复制的完整 prompt」整段在门外）。
 // 所以这里先按行判定「这一行是不是 tag 串」，把 tag 段挑出来，再在预算内拼。
 
 /** 汉字/假名：用来区分「中文叙述」与「英文 tag 串」 */
@@ -1549,7 +1549,7 @@ export function describeDrawConfig(features, index = {}) {
     : 'LoRA：已关（传 lora 会被拒绝 —— 要在输入框左侧的绘图控件里点开）')
   const dir = typeof docs.dir === 'string' ? docs.dir.trim() : ''
   lines.push(dir.length > 0
-    ? `提示词文档：${dir}（字数预算 ${docs.maxChars}；挂了 LoRA 会自动把里面挑中的 tag 段并进 prompt）`
+    ? `提示词文档：${dir}（字数上限 ${docs.maxChars}；挂了 LoRA 会自动把里面挑中的 tag 段并进 prompt）`
     : '提示词文档：没配目录（挂了 LoRA 也不会读文档）')
   return lines
 }
@@ -4821,7 +4821,7 @@ export function apply(ctx, config) {
                 + '就只并角色本体，并在结果里明说「服装段自己写」。所以换衣服场景不用再传 lora_doc:"off" 关文档。'
                 + '没传 lora 时一个文件都不读，结果里会明说「这次没传 lora，没读文档」。'
                 + '想先看一眼用 comfy_lora_doc（给 lora 看打分表与那篇的 tag 段与负面段，不给就列候选；full:true 看全文）。'
-                + '字数预算默认 4000、设置页可调 200–20000，管的是「并进去的 tag 一共多少字」；结果里会写明并的是哪一套服装、'
+                + '字数上限默认 10000（设置页不提供该选项，提示词字数不要超过1万），管的是「并进去的 tag 一共多少字」；结果里会写明并的是哪一套服装、'
                 + '锚点多少字、共多少字、负面多少字；要看没挑中的那几套传 rest:true，要看整篇传 full:true。'
                 + '传 lora_doc:"off" 可以只对这一次跳过。',
               '工作流分析：拿到一份工作流 JSON，先用 comfy_inspect 看清结构 —— 它会列出关键节点、连线、Agent 可改参数和诊断（重复 ID / 断链 / 槽位越界 / 类型不匹配 / 缺关键输入）。'

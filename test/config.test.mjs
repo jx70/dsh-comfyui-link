@@ -62,8 +62,8 @@ test('Config 给全套默认值：指向本机 8188，三个开关全关、绘�
   // 输出目录默认空：图就留在 ComfyUI 自己的 output 里，不额外复制
   assert.deepEqual(unwrap(value.output), { dir: '' })
   // LoRA 提示词目录默认空：一个文档都不读（不选路径就完全不参考提示词）
-  // 字数预算默认 4000：真实角色卡动辄上万字，1200 只够塞进开头一段
-  assert.deepEqual(unwrap(value.loraDocs), { dir: '', maxChars: 4000 })
+  // 字数上限默认 10000：真实角色卡动辄上万字，设置页不再提供该选项
+  assert.deepEqual(unwrap(value.loraDocs), { dir: '', maxChars: 10000 })
   // 设置页里的 LoRA 分区已经删掉，配置里也不该再有独立的 lora 段
   assert.equal(value.lora, undefined)
 })
@@ -119,7 +119,7 @@ test('Config 拒绝越界的 loraDocs.maxChars（200–20000），设置页必�
   // 手写成字符串在 schema 层就炸 —— 整个插件会加载失败，所以 readFeatureConfig 还要再夹一层
   assert.throws(() => Config({ loraDocs: { maxChars: '3000' } }), /maxChars/)
   assert.equal(unwrap(Config({ loraDocs: { maxChars: 200 } }).loraDocs).maxChars, 200)
-  assert.equal(unwrap(Config({ loraDocs: { maxChars: 8000 } }).loraDocs).maxChars, 8000)
+  assert.equal(unwrap(Config({ loraDocs: { maxChars: 10000 } }).loraDocs).maxChars, 10000)
   assert.equal(unwrap(Config({ loraDocs: { maxChars: 20000 } }).loraDocs).maxChars, 20000)
 })
 
@@ -396,14 +396,15 @@ test('设置页用卡片分块，不再用分隔线', () => {
   assert.match(sec[0], /var\(--dsw-alias-settings-card-fill/)
 })
 
-test('设置页真的能改字数预算：控件、EDITABLE、夹取范围三样都得在', () => {
+test('设置页不再提供字数预算选项，只留「提示词字数不要超过1万」小字提示', () => {
   const text = read('client.js')
-  // 光在 schema 里加字段没用 —— 设置页没有控件，用户永远改不到；没有进 EDITABLE，改了也存不下去。
-  assert.match(text, /data-comfy-budget/)
-  assert.match(text, /'loraDocs',\s*'maxChars'/)
-  // 夹取范围必须是 schema 认的 200–20000，写错一个数就变成「保存时报错」。
-  assert.match(text, /min:\s*200[\s\S]{0,80}max:\s*20000/)
-  assert.match(text, /'loraDocs\.maxChars':\s*4000/)
+  // 控件已删：数字输入框的 data-comfy-budget 标记、EDITABLE 里的 maxChars、夹取范围都不该再出现。
+  assert.doesNotMatch(text, /data-comfy-budget['"]/)
+  assert.doesNotMatch(text, /['"]loraDocs['"],\s*['"]maxChars['"]/)
+  assert.doesNotMatch(text, /min:\s*200[\s\S]{0,80}max:\s*20000/)
+  // 小字提示必须在，而且默认上限固定在 10000。
+  assert.match(text, /提示词字数不要超过1万/)
+  assert.match(text, /loraDocs:\s*\{[^}]*maxChars:\s*10000/)
 })
 
 test('README 给出 npm 安装命令，且不再残留「暂未上传 npm」', () => {
