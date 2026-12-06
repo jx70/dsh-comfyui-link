@@ -14,8 +14,28 @@ All notable changes to this project are documented here.
 
 - CI（ubuntu-24.04 × node 22/24、windows-latest × node 22/24）4 个 job 全部通过；本机 `npm test` 350 通过 / 0 失败 / 1 跳过（跳过项为本机无管理员/开发者模式无法创建符号链接）。
 
-## [Unreleased]
+## [2.0.2] - 2026-12-06
 
+将 2.0.1 之后累积的模型引擎、架构识别统一、依赖验证、证据链与任务执行一致性改动正式发布。阶段审计报告保留在本地 `docs/`，不进入 npm 发布包。
+
+### 新增：统一模型引擎（Unified Model Engine）
+
+- 新增 `lib/model-engine/`：ModelDescriptor / ModelDetector / SafetensorsReader / TensorInspector / RuntimeInspector / RuntimeCache / DependencyResolver / AdapterRegistry（SD1.5 / SDXL Adapter）/ CompatibilityAnalyzer / ValidationLevels / CheckpointEvidence / ArchitectureRegistry 等，只依赖 Node 内置能力。
+- `comfy_models` 只读试点接入 ModelDetector：新增架构标注（可选字段，不改 MCP schema）；`DSH_COMFYUI_MODEL_ENGINE=off` 可一键回退旧行为。能力标签（用途）与架构判断分离，架构未识别显示 `unknown`，绝不回退 `stable_diffusion`。
+- `inferModelFamily()` 内部统一委托架构注册表，保留原导出名/签名/字符串返回；anima / krea 从「认不出」变为「认得出架构但没有配套依赖规则」，不自动绑定 qwen_image 编码器 / VAE。
+- strict 模式行为与文案保持不变；非 strict 下 unknown 架构不再静默套用 `stable_diffusion`。
+
+### 新增：依赖验证与可信证据链
+
+- 依赖选择区分 candidate → selected → matched → compatible → verified 五级阶梯：文件名匹配只作候选发现，不证明架构兼容；用户显式指定仅表示已选择，不等于已验证。
+- 建立六级验证等级（unverified / static_analyzed / runtime_verified / dependency_verified / workflow_verified / generation_verified）；静态节点存在、空依赖列表、header 结构存在都不提升等级；无真实生成证据不输出 generation_verified。
+- 新增内部证据上下文（createEvidenceContext / attachEvidence / resolveContextValidity）与证据失效机制：模型/依赖/工作流/输出指纹变化、尺寸/加载路径/批次变化触发失效，历史证据保留不删；普通用户输入不能指定高可信度，历史报告默认降级 report_only。
+
+### 新增：任务执行与生成结果一致性
+
+- `comfy_result` 取图后自动确认真实结果：读取 ComfyUI History 的 `status_str` 判定执行成败（有记录不等于成功），校验输出图路径安全（拒符号链接/越界）、图片格式与魔数、流式 SHA-256 指纹；只有真实结果确认后才创建 generation 证据，按 prompt_id + 输出指纹幂等。
+- 修复多图输出证据错配：证据的 filename/path 与字节严格来自同一张图，指定的输出图不在 History 记录中则拒绝创建证据。
+- 统一任务状态口径（submitted / queued / running / execution_succeeded / execution_failed / output_pending / output_verified / evidence_created / evidence_invalid）；execution_succeeded ≠ output_verified ≠ evidence_created。
 
 ### 发布修正（最终验收整改）
 

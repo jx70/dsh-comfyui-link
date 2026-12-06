@@ -121,6 +121,8 @@ Three fixes (pick one):
 
 `template` vs `graph`: `template` builds the built-in txt2img/img2img workflow for you, subject to the switches (img2img/LoRA) and strict-mode rules; `graph` submits your API-format JSON verbatim, with no automatic model/prompt-doc filling — everything is exactly as you provided it.
 
+**Recognizing an architecture is not knowing its companion dependencies**: `comfy_models` now labels model architecture with a unified detector (`flux` / `sd3` / `sdxl` / `sd15` / `hunyuan` / `cascade` / `anima` / `krea`; `unknown` when unrecognized). Knowing the architecture does not mean knowing its text encoder / VAE — `anima` / `krea` are "recognized model, no known companion rule", so the plugin never auto-binds a `qwen_image` encoder or VAE; specify `clipType` / `clip` / `vae` yourself or use a checkpoint bundle / `graph` mode. Capability labels (`text-to-image`, etc.; purpose only) and architecture detection are separate and never infer each other. This read-only labeling can be disabled with `DSH_COMFYUI_MODEL_ENGINE=off`.
+
 ## Known limits
 
 - Verified against ComfyUI 0.30.2; older builds may 404 on `comfy_control`'s `cancel` while `interrupt` still works.
@@ -130,6 +132,7 @@ Three fixes (pick one):
 - **Job Manager concurrency cap is not enabled by default**: `maxConcurrent` (default 2) only applies when `enforceLimit` is explicitly set; the main submit path does not block queued jobs by default, so the ComfyUI queue is authoritative.
 - **Job Manager cross-session restore is not wired**: job state is registered/synced in-process; after a DSH restart it is not auto-restored from persisted index (`restore()` exists but is not called at startup).
 - Model-family recognition is filename + local `object_info` based; low `confidence` is reported as "not verified on this machine" instead of being asserted as fact.
+- **Generation evidence is created only after real result confirmation**: `comfy_result` checks ComfyUI History execution status and the output image's path/format/fingerprint before creating generation evidence. If real model/parameter context cannot be recovered it reports "generation evidence: not created" explicitly, without changing the image itself. Evidence carries a scope (dimensions / loading path / batch) that invalidates it when conditions change; history is retained. Static validation (`comfy_workflow_validate`) and successful submission (`comfy_run`) are not generation success.
 
 ## Development
 

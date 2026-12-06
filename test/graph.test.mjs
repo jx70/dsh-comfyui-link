@@ -17,7 +17,9 @@ import {
 } from '../lib/comfy.mjs'
 import { preferModel } from '../index.js'
 
-const MODELS = { unet: 'unet.safetensors', clip: 'clip.safetensors', vae: 'vae.safetensors' }
+// PHASE 9：buildTxt2Img 不再给 clipType 兜底 stable_diffusion，
+// 所以测试自己造的三件套场景必须显式给出 CLIPLoader.type。
+const MODELS = { unet: 'unet.safetensors', clip: 'clip.safetensors', vae: 'vae.safetensors', clipType: 'stable_diffusion' }
 
 /** 收集一张图里所有连线（形如 ["节点id", 序号] 的二元组） */
 function links(graph) {
@@ -208,16 +210,47 @@ test('collectImages 摊平历史记录里的输出图', () => {
   assert.deepEqual(collectImages(undefined), [])
 })
 
-test('resolveModels 不点名就用文件夹里第一个', () => {
+test('resolveModels 不点名时：认不出架构就留空依赖，不再兜底 stable_diffusion', () => {
   const index = { diffusion_models: ['d1', 'd2'], text_encoders: ['t1'], vae: ['v1'] }
-  // d1 认不出系列 → family unknown、clipType stable_diffusion、带一条 warning
+  // PHASE 9 行为变更：d1 认不出系列 → family unknown，
+  // 旧行为是 clipType/stablediffusion + 文件夹第一个编码器/VAE，
+  // 现在一律留空并给出一条说明为什么留空的 warning。
+  // PHASE 11 目标三：整个文件夹没有可推断配套的模型时，退回第一个属于显式
+  // fallback（不制造全局阻断），并追加一条 fallback warning —— 所以现在是 2 条。
   const got = resolveModels(index)
   assert.equal(got.unet, 'd1')
-  assert.equal(got.clip, 't1')
-  assert.equal(got.vae, 'v1')
-  assert.equal(got.clipType, 'stable_diffusion')
+  assert.equal(got.clip, '', '认不出架构时不许拿文件夹第一个编码器冒充配套')
+  assert.equal(got.vae, '', '认不出架构时不许拿文件夹第一个 VAE 冒充配套')
+  assert.notEqual(got.clipType, 'stable_diffusion', '不许静默回退 stable_diffusion')
+  assert.equal(got.clipType, '')
   assert.equal(got.family, 'unknown')
-  assert.equal(got.warnings.length, 1)
+  assert.equal(got.warnings.length, 2)
+  assert.match(got.warnings[0], /没确定.*CLIPLoader\.type/)
+  assert.match(got.warnings[0], /没有拿 stable_diffusion 之类的默认值硬套/)
+  assert.match(got.warnings[1], /fallback/)
+  assert.match(got.warnings[1], /没有任何架构识别结果能证明它是最佳选择/)
+})
+
+test('resolveModels 不点名时：优先挑架构可识别、配套可推断的模型', () => {
+  const index = {
+    diffusion_models: ['anima-base-v1.0.safetensors', 'Illustrious-XL-v2.0.safetensors'],
+    text_encoders: ['clip_l.safetensors', 't5xxl.safetensors'],
+    vae: ['sdxl_vae.safetensors'],
+  }
+  const got = resolveModels(index)
+  assert.equal(got.unet, 'Illustrious-XL-v2.0.safetensors', '跳过无搭配规则的 anima，选能推断配套的 SDXL')
+  assert.equal(got.family, 'sdxl')
+  assert.equal(got.clipType, 'sdxl')
+  assert.ok(got.warnings.some((w) => /跳过了「anima-base-v1\.0\.safetensors」/.test(w)))
+
+  // 整个文件夹都没有可推断配套的模型 → 仍退回第一个，但依赖留空，不制造全局阻断
+  const onlyOpaque = resolveModels({ diffusion_models: ['anima-base-v1.0.safetensors'], text_encoders: ['e4e.safetensors'], vae: ['v.safetensors'] })
+  assert.equal(onlyOpaque.unet, 'anima-base-v1.0.safetensors')
+  assert.equal(onlyOpaque.family, 'anima')
+  assert.equal(onlyOpaque.clip, '')
+  assert.equal(onlyOpaque.vae, '')
+  assert.equal(onlyOpaque.clipType, '')
+  assert.ok(!onlyOpaque.warnings.some((w) => /跳过了/.test(w)))
 })
 
 test('resolveModels 认得 checkpoints 里的整合包，一个名字就够了', () => {

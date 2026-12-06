@@ -40,6 +40,7 @@ import {
   collectImages,
   createClient,
   humanDuration,
+  inferModelFamily,
   injectPrompt,
   normalizeGraph,
   NO_FALLBACK_NOTE,
@@ -47,6 +48,9 @@ import {
   sleep,
   summarizeGraph,
 } from './lib/comfy.mjs'
+import { hashBytes, hashFileStream } from './lib/output-fingerprint.mjs'
+import { JOB_STATE, stateFromHistoryEntry } from './lib/job-state-model.mjs'
+import { confirmGenerationResult } from './lib/model-engine/generation-confirmation.mjs'
 import { parseWorkflow } from './lib/format-adapter.mjs'
 import { readSafeJsonFile } from './lib/safe-json-file.mjs'
 import { createJobManager, normalizeJobStatus } from './lib/job-manager.mjs'
@@ -61,6 +65,17 @@ import { compile as compilePrompt } from './lib/prompt-compiler.mjs'
 import { parseReview, reviewSystemPrompt } from './lib/vision-evaluator.mjs'
 import { describeInspection, inspectWorkflow } from './lib/inspector.mjs'
 import { findCapabilities, labelModel, searchNodes, slimObjectInfo } from './lib/capabilities.mjs'
+import { createRuntimeCache } from './lib/model-engine/runtime-cache.mjs'
+// 第八阶段试点：只读入口 comfy_models 接入新 ModelDetector（不参与任何决策链路）
+import {
+  ARCHITECTURE_FOLDERS,
+  architectureTag,
+  detectArchitectureForDisplay,
+  isPilotEnabled,
+} from './lib/model-engine/pilot.mjs'
+
+/** 试点开关的环境变量名（仅用于文案提示，不参与判定）。 */
+const PILOT_ENV_HINT = 'DSH_COMFYUI_MODEL_ENGINE=off 可关闭'
 import { createWorkflowKnowledgeStore } from './lib/workflow-knowledge-store.mjs'
 import {
   buildExperience,
@@ -321,12 +336,76 @@ function onDiskPath(image, outputRoot) {
  * 认不出来就返回空串，调用方退回「只报文件名」。
  */
 function deriveOutputRoot(stats) {
+  const root = deriveComfyRoot(stats)
+  return root ? join(root, 'output') : ''
+}
+
+/** 从 /system_stats 的 argv 认出 ComfyUI 安装目录（main.py 所在），用于定位 models/ 与 output/。 */
+function deriveComfyRoot(stats) {
   const argv = stats?.system?.argv
   if (!Array.isArray(argv)) return ''
   const mainPy = argv.find((a) => typeof a === 'string' && /[\\/]main\.py$/i.test(a))
   if (!mainPy) return ''
   const dir = mainPy.slice(0, Math.max(mainPy.lastIndexOf('/'), mainPy.lastIndexOf('\\')))
-  return dir ? join(dir, 'output') : ''
+  return dir || ''
+}
+
+/** PHASE17：模型文件指纹缓存（按 path+size+mtime，模型不变就不重复读 GB 级文件）。 */
+const modelFingerprintCache = new Map()
+
+/**
+ * PHASE17：从已保存的工作流记录构建真实生成确认上下文。
+ * 任何环节拿不到真实值就返回 null —— 调用方据此保守地不创建证据。
+ */
+async function buildGenerationContext(promptId, signal, historyEntry = null, client = null, store = null) {
+  // 索引优先；PHASE13 这类历史任务旁侧索引可能没有，用 ComfyUI history 的 prompt 兜底恢复。
+  let record = store ? await store.findByPromptId(promptId) : null
+  if (!record && historyEntry) {
+    try { record = historyToRecord(promptId, historyEntry) } catch { record = null }
+  }
+  if (!record) return null
+  const graph = record.graph && typeof record.graph === 'object' ? record.graph : {}
+  let modelName = null
+  let folder = null
+  for (const node of Object.values(graph)) {
+    if (node?.class_type === 'CheckpointLoaderSimple') {
+      modelName = node.inputs?.ckpt_name ?? null
+      folder = 'checkpoints'
+      break
+    }
+    if (node?.class_type === 'UNETLoader') {
+      modelName = node.inputs?.unet_name ?? null
+      folder = 'diffusion_models'
+      break
+    }
+  }
+  if (!modelName || !folder) return null
+  if (!client) return null
+  const stats = await client.systemStats({ signal }).catch(() => null)
+  const comfyRoot = deriveComfyRoot(stats)
+  if (!comfyRoot) return null
+  const modelPath = join(comfyRoot, 'models', folder, modelName)
+  const info = await stat(modelPath).catch(() => null)
+  if (!info?.isFile() || info.size <= 0) return null
+  const cacheKey = `${modelPath}|${info.size}|${info.mtimeMs}`
+  let digest = modelFingerprintCache.get(cacheKey)
+  if (!digest) {
+    const hashed = await hashFileStream(modelPath)
+    if (!hashed.ok) return null
+    digest = hashed.digest
+    modelFingerprintCache.set(cacheKey, digest)
+    if (modelFingerprintCache.size > 32) modelFingerprintCache.delete(modelFingerprintCache.keys().next().value)
+  }
+  const workflowFingerprint = hashBytes(Buffer.from(JSON.stringify(graph))).digest
+  return {
+    modelFilename: modelName,
+    modelFingerprint: digest,
+    architecture: inferModelFamily(modelName),
+    workflowFingerprint,
+    loadingPath: folder === 'checkpoints' ? 'checkpoint' : 'diffusion_three_part',
+    params: record.params && typeof record.params === 'object' ? record.params : {},
+    graph,
+  }
 }
 
 /**
@@ -478,8 +557,21 @@ export function createJobWaiter(client, settings = {}) {
         if (historyFallback) {
           const entry = await client.historyEntry(promptId, { signal }).catch(() => null)
           if (entry) {
-            report('succeeded')
-            return { done: true, result: { job: { id: promptId, status: 'succeeded', outputs_count: 0 }, reason: 'finished', lastStatus: 'succeeded' } }
+            // PHASE18 HIGH-3：history 有记录不等于执行成功，必须读 status_str。
+            const verdict = stateFromHistoryEntry(entry)
+            const status = verdict.state === JOB_STATE.EXECUTION_FAILED ? 'failed'
+              : verdict.state === JOB_STATE.EXECUTION_SUCCEEDED ? 'succeeded'
+              : 'unknown'
+            report(status)
+            return {
+              done: true,
+              result: {
+                job: { id: promptId, status, outputs_count: 0, ...(verdict.errorMessage ? { error: verdict.errorMessage } : {}) },
+                reason: 'finished',
+                lastStatus: status,
+                ...(verdict.errorMessage ? { errorMessage: verdict.errorMessage } : {}),
+              },
+            }
           }
         }
         // 再看队列：还在跑/排队就继续等；连着两次三处都找不到才判丢失（躲开刚提交的竞态）
@@ -501,8 +593,21 @@ export function createJobWaiter(client, settings = {}) {
         // 没见过的状态：history 有记录就当完成，别抱着看不懂的词死等
         const entry = await client.historyEntry(promptId, { signal }).catch(() => null)
         if (entry) {
-          report('succeeded')
-          return { done: true, result: { job: { ...job, status: 'succeeded' }, reason: 'finished', lastStatus: 'succeeded' } }
+          // PHASE18 HIGH-3：未知态也不能仅凭 history 有记录就宣称成功。
+          const verdict = stateFromHistoryEntry(entry)
+          const status = verdict.state === JOB_STATE.EXECUTION_FAILED ? 'failed'
+            : verdict.state === JOB_STATE.EXECUTION_SUCCEEDED ? 'succeeded'
+            : 'unknown'
+          report(status)
+          return {
+            done: true,
+            result: {
+              job: { ...job, status, ...(verdict.errorMessage ? { error: verdict.errorMessage } : {}) },
+              reason: 'finished',
+              lastStatus: status,
+              ...(verdict.errorMessage ? { errorMessage: verdict.errorMessage } : {}),
+            },
+          }
         }
       }
       return { done: false }
@@ -2803,15 +2908,25 @@ export function apply(ctx, config) {
   /**
    * 全量 object_info（2.3MB）裁剪后的轻量节点表，进程内缓存 5 分钟。
    * comfy_capabilities / comfy_models / comfy_node(关键词搜) 三处共用，避免反复拉全量。
+   *
+   * PHASE 11：迁到 RuntimeCache（PHASE 4 的可靠缓存），解决旧 slimNodesCache 的缺陷：
+   *   · endpoint 隔离（不同 ComfyUI 实例不共用）
+   *   · 主动失效（invalidate）
+   *   · 并发去重（同一时刻重复采集共享 in-flight）
+   *   · 采集失败不写缓存（objectInfo 抛错直接上抛，绝不返回伪造的完整节点表）
+   * 旧的 `slimNodesCache` 变量已删除；`getSlimNodes` 保留同名接口，3 处调用点不变。
    */
-  let slimNodesCache = { at: 0, nodes: null }
+  const slimNodeCache = createRuntimeCache({ ttlMs: 5 * 60 * 1000 })
   async function getSlimNodes(signal) {
-    const now = Date.now()
-    if (slimNodesCache.nodes && now - slimNodesCache.at < 5 * 60 * 1000) return slimNodesCache.nodes
-    const info = await client.objectInfo({ signal })
-    const nodes = slimObjectInfo(info)
-    slimNodesCache = { at: now, nodes }
-    return nodes
+    const endpoint = where()
+    const loader = async () => {
+      const info = await client.objectInfo({ signal })
+      const nodes = slimObjectInfo(info)
+      // 用 RuntimeCache 统一结构存储：nodes.available = 轻量节点表
+      return { status: 'ready', nodes: { available: nodes } }
+    }
+    const snapshot = await slimNodeCache.getOrLoad(endpoint, loader)
+    return snapshot.nodes?.available ?? []
   }
 
   // ── 1. comfy_status ────────────────────────────────────────────────────
@@ -2918,13 +3033,23 @@ export function apply(ctx, config) {
         slimNodes = await getSlimNodes(exec.signal)
       } catch { /* object_info 拉不到就只标文件名，不影响列模型 */ }
       lines.push('', '可用模型：')
+      // 第八阶段试点：架构识别只加在「扩散模型 / 整合包」两栏，且只拼进文本，
+      // 不动任何旧字段、不动 schema。试点关闭时 pilot.enabled=false，行为与旧版完全一致。
+      const pilot = isPilotEnabled()
       for (const folder of MODEL_FOLDERS) {
         const list = index[folder] ?? []
         lines.push(`${folder}：${list.length ? `${list.length} 个` : '（空）'}`)
         for (const file of list.slice(0, 40)) {
           if (folder !== 'loras') {
             const labels = labelModel(file)
-            const tag = labels.length ? `  [${labels.join(' / ')}]` : ''
+            let tag = labels.length ? `  [${labels.join(' / ')}]` : ''
+            // 试点：追加架构（unknown 也明说，绝不写默认架构）
+            if (pilot.enabled && ARCHITECTURE_FOLDERS.includes(folder)) {
+              try {
+                const arch = architectureTag(detectArchitectureForDisplay(file))
+                if (arch) tag += `  · ${arch}`
+              } catch { /* 新引擎异常只影响这一行后缀，绝不影响旧标签 */ }
+            }
             lines.push(`  - ${file}${tag}`)
             continue
           }
@@ -2933,6 +3058,9 @@ export function apply(ctx, config) {
           lines.push(`  - ${file}${extra}`)
         }
         if (list.length > 40) lines.push(`  …还有 ${list.length - 40} 个`)
+      }
+      if (pilot.enabled) {
+        lines.push('', `（架构识别来自新模型引擎；unknown 表示证据不足，不代表模型不可用。试点开关：${PILOT_ENV_HINT}）`)
       }
       if (slimNodes.length > 0) {
         const caps = findCapabilities('参考图 编辑 抠图 去遮挡 放大 生图', slimNodes, index)
@@ -3358,7 +3486,7 @@ export function apply(ctx, config) {
           lines.push(`模型：${head.ckpt_name}（整合包，MODEL/CLIP/VAE 都从它出）`)
         } else {
           lines.push(`模型：${head.unet_name} + ${graph[2]?.inputs?.clip_name} + ${graph[3]?.inputs?.vae_name}`
-            + ` · CLIPLoader.type=${graph[2]?.inputs?.type ?? 'stable_diffusion'}`)
+            + ` · CLIPLoader.type=${graph[2]?.inputs?.type ?? 'unknown（未确定）'}`)
         }
         for (const warning of models?.warnings ?? []) lines.push(`搭配提醒：${warning}`)
         const isCkpt = Boolean(head.ckpt_name)
@@ -3431,7 +3559,12 @@ export function apply(ctx, config) {
         if (!entry) {
           throw new Error(`找不到任务 ${args.prompt_id}：既不在任务列表里，历史里也没有。确认 prompt_id 没写错。`)
         }
-        job = { id: args.prompt_id, status: 'succeeded', outputs_count: 0 }
+        // PHASE18 HIGH-3：history 有记录不等于执行成功，必须读 status.status_str。
+        const verdict = stateFromHistoryEntry(entry)
+        const status = verdict.state === JOB_STATE.EXECUTION_FAILED ? 'failed'
+          : verdict.state === JOB_STATE.EXECUTION_SUCCEEDED ? 'succeeded'
+          : 'unknown'
+        job = { id: args.prompt_id, status, outputs_count: 0, ...(verdict.errorMessage ? { error: verdict.errorMessage } : {}) }
       }
       job = { ...job, status: normalizeStatus(job.status) }
 
@@ -3490,6 +3623,13 @@ export function apply(ctx, config) {
         return { text: lines.join('\n') }
       }
 
+      // PHASE17：构建真实生成确认上下文。任何环节拿不到真实值就为 null，
+      // 后面保守地不创建证据（绝不靠默认值补齐模型/工作流指纹）。
+      let generationContext = null
+      try {
+        generationContext = await buildGenerationContext(args.prompt_id, signal, entry, client, workspaceStore)
+      } catch { generationContext = null }
+
       const images = collectImages(entry).slice(0, maxImages)
       if (images.length === 0) {
         lines.push('任务跑完了，但没有产出图片（这张工作流可能只输出别的东西）。')
@@ -3531,6 +3671,39 @@ export function apply(ctx, config) {
         } catch (error) {
           lines.push(`    ! 取不到这张图：${explain(error)}`)
           continue
+        }
+
+        // PHASE17：真实结果确认 + 生成证据创建。仅在上下文完整时执行，
+        // 确认失败只写提示，不改变原有取图/另存/附件行为（保持旧测试与 schema 兼容）。
+        if (generationContext) {
+          try {
+            const confirmation = await confirmGenerationResult({
+              promptId: args.prompt_id,
+              historyEntry: entry,
+              // PHASE18 多图修复：把「当前这张」输出图传进去，保证证据里的
+              // filename/path 与这里的 bytes 属于同一张图，不再恒取第一张。
+              outputImage: image,
+              outputRoot: outputRoot || undefined,
+              outputBytes: bytes,
+              modelFilename: generationContext.modelFilename,
+              modelFingerprint: generationContext.modelFingerprint,
+              architecture: generationContext.architecture,
+              workflowFingerprint: generationContext.workflowFingerprint,
+              loadingPath: generationContext.loadingPath,
+              params: generationContext.params,
+              graph: generationContext.graph,
+              resultConfirmedAt: new Date().toISOString(),
+            })
+            if (confirmation.ok) {
+              lines.push(`    生成证据：已创建（validationLevel=${confirmation.validationLevel ?? 'unverified'}，范围=${generationContext.loadingPath} ${generationContext.params?.width ?? '?'}×${generationContext.params?.height ?? '?'}）`)
+            } else {
+              lines.push(`    生成证据：未创建（${confirmation.reason}）—— 这不改变图片本身，只是不能据此声明生成验证通过`)
+            }
+          } catch (error) {
+            lines.push(`    生成证据：未创建（确认流程异常：${error?.message ?? error}）`)
+          }
+        } else {
+          lines.push('    生成证据：未创建（无法从工作流记录恢复真实模型/参数上下文）')
         }
 
         if (saveTo) {

@@ -13,11 +13,12 @@ import {
 
 test('identifyModel 识别系列并给置信度', () => {
   assert.equal(identifyModel('flux_dev.safetensors').family, 'flux')
-  assert.equal(identifyModel('flux_dev.safetensors').confidence, 'high')
-  assert.equal(identifyModel('some_krea2_model.safetensors').confidence, 'low')
+  // PHASE 10：familyConfidence 统一委托 architecture-registry，纯文件名命中只给 medium
+  assert.equal(identifyModel('flux_dev.safetensors').confidence, 'medium')
+  assert.equal(identifyModel('some_krea2_model.safetensors').confidence, 'medium')
   const sdxl = identifyModel('illustrious_v1.safetensors')
   assert.equal(sdxl.family, 'sdxl')
-  assert.equal(sdxl.confidence, 'high')
+  assert.equal(sdxl.confidence, 'medium')
 })
 
 test('checkLoraCompatibility 已知规则判定不兼容', () => {

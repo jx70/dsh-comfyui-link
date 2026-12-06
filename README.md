@@ -121,6 +121,8 @@ DSH 设置 → ComfyUI 桥。改动先攒成草稿，点**保存**才写进 prof
 
 `template` 与 `graph` 的区别：`template` 帮你生成内置文生图/图生图工作流，受开关（img2img/LoRA）与严格模式约束；`graph` 直接提交你给的 API 格式 JSON，不受这些约束，也不自动补模型/提示词文档，一切以你给的图为准。
 
+**架构识别 ≠ 配套依赖规则**：`comfy_models` 现在会用统一的架构检测器标注模型架构（`flux` / `sd3` / `sdxl` / `sd15` / `hunyuan` / `cascade` / `anima` / `krea`，认不出显示 `unknown`）。但「认得出架构」不代表「知道该配哪个文本编码器 / VAE」——`anima` / `krea` 属于「认得出模型、没有已知配套规则」，插件不会因此自动绑定 `qwen_image` 之类的编码器或 VAE，仍需你显式指定 `clipType` / `clip` / `vae` 或改用整合包 / `graph` 模式。能力标签（`文生图` 等，只说用途）与架构判断是两套东西，不互相推导。此只读标注可用 `DSH_COMFYUI_MODEL_ENGINE=off` 关闭。
+
 ## 已知限制
 
 - 验证过的 ComfyUI 版本 0.30.2；更老版本上 `comfy_control` 的 `cancel` 可能 404，`interrupt` 仍可用。
@@ -130,6 +132,7 @@ DSH 设置 → ComfyUI 桥。改动先攒成草稿，点**保存**才写进 prof
 - **Job Manager 并发上限未默认启用**：`maxConcurrent`（默认 2）只在显式传 `enforceLimit` 时生效，主流程提交未默认拦截排队任务，最终以 ComfyUI 自身队列为准。
 - **Job Manager 跨会话恢复未接入**：任务状态在进程内登记/同步，DSH 重启后不自动从持久化索引恢复（`restore()` 已实现但未接启动流程）。
 - 模型架构识别基于文件名 + 本机 object_info 能力，`confidence` 低时会在结果里明说「未经本机验证」，不冒充确定事实。
+- **生成证据只在真实结果确认后创建**：`comfy_result` 取图时会校验 ComfyUI History 执行状态、输出图路径/格式/指纹，通过后才创建 generation 证据；未能恢复真实模型/参数上下文时会明确写「生成证据：未创建」，不改变图片本身。证据带适用范围（尺寸/加载路径/批次），条件变化后自动失效，历史记录保留。静态验证（`comfy_workflow_validate`）与提交成功（`comfy_run`）都不等于生成成功。
 
 ## 开发
 

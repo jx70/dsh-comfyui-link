@@ -90,6 +90,69 @@ test('repairWorkflow 移除断链', () => {
   const r = repairWorkflow(dangling)
   assert.ok(r.changes.some((c) => /断链/.test(c)))
   assert.equal(r.graph[5].inputs.model, undefined)
+  // 键必须真的被删除，不能残留一个值为 undefined 的属性（否则 JSON 序列化不可靠）
+  assert.equal(Object.prototype.hasOwnProperty.call(r.graph[5].inputs, 'model'), false)
+})
+
+test('repairWorkflow 移除断链后返回图与完整工具返回对象都能无损 JSON 序列化', () => {
+  // 复现真实故障场景：采样节点 latent_image 指向不存在的节点 99，其他有效输入保留。
+  const broken = {
+    1: { class_type: 'CheckpointLoaderSimple', inputs: { ckpt_name: 'ckpt.safetensors' } },
+    4: { class_type: 'EmptyLatentImage', inputs: { width: 512, height: 512, batch_size: 1 } },
+    5: {
+      class_type: 'KSampler',
+      inputs: {
+        model: ['1', 0],
+        positive: ['1', 0],
+        negative: ['1', 0],
+        latent_image: ['99', 0], // 断链：指向不存在的节点 99
+        seed: 42,
+        steps: 20,
+        cfg: 5,
+        sampler_name: 'euler',
+        scheduler: 'normal',
+        denoise: 1,
+      },
+    },
+    7: { class_type: 'SaveImage', inputs: { images: ['6', 0], filename_prefix: 'out' } },
+  }
+
+  const r = repairWorkflow(broken)
+
+  // 1. 断链输入键确实被删除
+  assert.equal(Object.prototype.hasOwnProperty.call(r.graph[5].inputs, 'latent_image'), false)
+  // 2. 有效输入没有丢失
+  assert.deepEqual(r.graph[5].inputs.model, ['1', 0])
+  assert.deepEqual(r.graph[5].inputs.positive, ['1', 0])
+  assert.equal(r.graph[5].inputs.steps, 20)
+  assert.equal(r.graph[5].inputs.sampler_name, 'euler')
+  // 3. changes 中存在断链移除记录
+  assert.ok(r.changes.some((c) => /5\.latent_image/.test(c) && /断链/.test(c)))
+  // 4. repaired graph 可无损 JSON 序列化，且序列化后不存在意外的 undefined
+  let serialized
+  assert.doesNotThrow(() => { serialized = JSON.stringify(r.graph) })
+  const roundtrip = JSON.parse(serialized)
+  assert.equal(Object.prototype.hasOwnProperty.call(roundtrip[5].inputs, 'latent_image'), false)
+  assert.deepEqual(roundtrip[5].inputs.model, ['1', 0])
+  // 5. 完整工具返回对象（text + graph + changes + suggestions）也能无损序列化
+  const toolResult = {
+    text: `修复结果：做了 ${r.changes.length} 处保守修复\n${r.changes.map((c) => `  - ${c}`).join('\n')}`,
+    repairedGraph: r.graph,
+    changes: r.changes,
+    suggestions: r.suggestions,
+  }
+  let toolSerialized
+  assert.doesNotThrow(() => { toolSerialized = JSON.stringify(toolResult) })
+  const toolRoundtrip = JSON.parse(toolSerialized)
+  assert.equal(Object.prototype.hasOwnProperty.call(toolRoundtrip.repairedGraph[5].inputs, 'latent_image'), false)
+  assert.ok(Array.isArray(toolRoundtrip.changes))
+  assert.ok(Array.isArray(toolRoundtrip.suggestions))
+  // 整个序列化文本里不该出现 undefined 字面量
+  assert.equal(toolSerialized.includes('undefined'), false)
+  // 其他字段不含 undefined / 函数 / 循环引用
+  for (const key of ['changes', 'suggestions', 'repaired']) {
+    if (key === 'repaired') assert.equal(typeof r.repaired, 'boolean')
+  }
 })
 
 test('repairWorkflow 复杂问题只给建议不改', () => {

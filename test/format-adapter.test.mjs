@@ -1,4 +1,4 @@
-/**
+﻿/**
  * format-adapter.test.mjs —— 格式适配层（lib/format-adapter.mjs）的单测
  * ============================================================================
  * 覆盖：
@@ -16,7 +16,8 @@ import { detectFormat, parseWorkflow, uiStructureToApi } from '../lib/format-ada
 import { inspectWorkflow } from '../lib/inspector.mjs'
 import { buildTxt2Img } from '../lib/comfy.mjs'
 
-const MODELS = { unet: 'u.safetensors', clip: 'c.safetensors', vae: 'v.safetensors' }
+// PHASE 9：clipType 不再默认为 stable_diffusion，构造三件套要显式给。
+const MODELS = { unet: 'u.safetensors', clip: 'c.safetensors', vae: 'v.safetensors', clipType: 'stable_diffusion' }
 
 function clone(value) { return JSON.parse(JSON.stringify(value)) }
 

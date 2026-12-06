@@ -1,6 +1,6 @@
 {
   "name": "dsh-comfyui-link",
-  "version": "2.0.1",
+  "version": "2.0.2",
   "description": "DSH 的 ComfyUI 桥：16 个工具直连本机 ComfyUI，支持按任务反查本机能力 / 文生图 / 图生图 / LoRA / 算法放大 / 自带工作流 / 工作流分析器（识别关键节点、连线、可改参数、诊断与子图）/ 持久化工作流知识库（学习、检索、复用并按真实运行经验完善）/ 工作流推荐与依赖预检 / 提示词编译，并可指定审图模型看后把关、不满自动重画；自带「绘图模式」预设，输入框左侧可选生图模型与 LoRA；LoRA 提示词文档可指定目录，挂 LoRA 时自动并入 prompt",
   "keywords": [
     "dsh",
@@ -49,11 +49,12 @@
     "README.en.md",
     "LICENSE",
     "CHANGELOG.md",
-    "docs"
+    "docs/DESIGN.md",
+    "docs/DEVELOPMENT.md"
   ],
   "icon": "./icon.svg",
   "scripts": {
-    "test": "node --test test/config.test.mjs test/registration.test.mjs test/capabilities.test.mjs test/graph.test.mjs test/offline-k35.test.mjs test/polling-k37.test.mjs test/output.test.mjs test/picker.test.mjs test/lora-docs.test.mjs test/format-adapter.test.mjs test/inspector.test.mjs test/workspace-view.test.mjs test/workflow-knowledge-store.test.mjs test/learning.test.mjs test/security.test.mjs test/security-layer.test.mjs test/security-regression.test.mjs test/job-manager.test.mjs test/job-manager-integration.test.mjs test/model-manager.test.mjs test/workflow-engine.test.mjs test/prompt-compiler.test.mjs test/vision-evaluator.test.mjs test/comfy-review.test.mjs test/comfy-control.test.mjs",
+    "test": "node --test test/config.test.mjs test/registration.test.mjs test/capabilities.test.mjs test/architecture-registry.test.mjs test/dependency-matcher.test.mjs test/ph11-consolidation.test.mjs test/graph.test.mjs test/offline-k35.test.mjs test/polling-k37.test.mjs test/output.test.mjs test/picker.test.mjs test/lora-docs.test.mjs test/format-adapter.test.mjs test/inspector.test.mjs test/workspace-view.test.mjs test/workflow-knowledge-store.test.mjs test/learning.test.mjs test/security.test.mjs test/security-layer.test.mjs test/security-regression.test.mjs test/job-manager.test.mjs test/job-manager-integration.test.mjs test/model-manager.test.mjs test/model-engine.test.mjs test/model-engine-v3.test.mjs test/runtime-inspector.test.mjs test/dependency-resolver.test.mjs test/adapter-registry.test.mjs test/compatibility-analyzer.test.mjs test/compatibility-confidence.test.mjs test/checkpoint-evidence.test.mjs test/legacy-engine-parity.test.mjs test/model-engine-pilot.test.mjs test/workflow-engine.test.mjs test/workflow-engine-severity.test.mjs test/prompt-compiler.test.mjs test/vision-evaluator.test.mjs test/comfy-review.test.mjs test/comfy-control.test.mjs test/verification-evidence.test.mjs test/evidence-invalidation.test.mjs test/compatibility-evidence-integration.test.mjs test/phase15-evidence-scope.test.mjs test/phase16-internal-evidence.test.mjs test/phase17-job-evidence.test.mjs",
     "smoke": "node scripts/offline.mjs",
     "smoke:live": "node scripts/offline.mjs --live",
     "e2e": "node scripts/e2e.mjs",

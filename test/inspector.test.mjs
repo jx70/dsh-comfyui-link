@@ -1,4 +1,4 @@
-/**
+﻿/**
  * inspector.test.mjs —— 语义分析核心（lib/inspector.mjs）的单测
  * ============================================================================
  * 覆盖：
@@ -17,7 +17,8 @@ import {
 } from '../lib/inspector.mjs'
 import { buildTxt2Img } from '../lib/comfy.mjs'
 
-const MODELS = { unet: 'u.safetensors', clip: 'c.safetensors', vae: 'v.safetensors' }
+// PHASE 9：clipType 不再默认为 stable_diffusion，构造三件套要显式给。
+const MODELS = { unet: 'u.safetensors', clip: 'c.safetensors', vae: 'v.safetensors', clipType: 'stable_diffusion' }
 
 test('classifyNode 认识关键类型，未知归 other', () => {
   assert.equal(classifyNode('CheckpointLoaderSimple'), CATEGORY.CHECKPOINT)
