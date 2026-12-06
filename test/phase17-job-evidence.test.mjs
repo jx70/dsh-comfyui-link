@@ -6,7 +6,7 @@
  */
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
-import { mkdtemp, writeFile, mkdir, symlink } from 'node:fs/promises'
+import { mkdtemp, writeFile, mkdir, symlink, realpath } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
@@ -164,7 +164,9 @@ test('output-path-safety：合法路径解析成功', async () => {
   const r = await safeOutputResolve({ root: dir, subfolder: 'dsh', filename: 'out.png', type: 'output' })
   assert.equal(r.ok, true)
   assert.equal(r.status, 'verified')
-  assert.equal(r.path, file)
+  // Windows CI 的 tmpdir() 可能是 8.3 短名（RUNNER~1）；safeOutputResolve 走 realpath 返回展开后的长名。
+  // 两边都做 realpath 规范化再比，避免把「同一路径的两种写法」误判成缺陷。
+  assert.equal(r.path, await realpath(file))
 })
 
 test('output-path-safety：路径穿越 / 非法文件名 / 非法类型被拒', async () => {
