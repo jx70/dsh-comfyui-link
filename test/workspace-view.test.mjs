@@ -17,6 +17,7 @@ import { join } from 'node:path'
 import test from 'node:test'
 import { createFakeCtx } from './helpers/fake-ctx.mjs'
 import {
+  applyNodeEdits,
   applyWorkflowParams,
   createWorkspaceStore,
   extractWorkflowParams,
@@ -76,6 +77,86 @@ test('applyWorkflowParams 只改参数，不动节点 id 与连线', () => {
   assert.equal(next['5'].inputs.positive[0], '2')     // 连线没变
   assert.notEqual(next, GRAPH)                          // 返回副本，不改原图
   assert.equal(GRAPH['2'].inputs.text, 'a cat')
+})
+
+test('applyWorkflowParams 指定 samplerId 时只改目标采样器（k124 多采样器）', () => {
+  // 两个采样器共用一张图：extract 默认认第一个，但前端选中第二个时只应改第二个
+  const graph = structuredClone(GRAPH)
+  graph['6'] = {
+    class_type: 'KSampler',
+    inputs: {
+      seed: 777, steps: 15, cfg: 5, sampler_name: 'ddim', scheduler: 'simple',
+      positive: ['2', 0], negative: ['3', 0], latent_image: ['4', 0], model: ['1', 0],
+    },
+  }
+  const next = applyWorkflowParams(graph, {
+    nodes: { samplerId: '6' },
+    steps: 40, cfg: 3.2, seed: 888, sampler: 'euler', scheduler: 'karras',
+  })
+  // 目标节点被改
+  assert.equal(next['6'].inputs.steps, 40)
+  assert.equal(next['6'].inputs.cfg, 3.2)
+  assert.equal(next['6'].inputs.seed, 888)
+  assert.equal(next['6'].inputs.sampler_name, 'euler')
+  assert.equal(next['6'].inputs.scheduler, 'karras')
+  // 非目标采样器原样保留
+  assert.equal(next['5'].inputs.steps, 20)
+  assert.equal(next['5'].inputs.cfg, 7)
+  assert.equal(next['5'].inputs.seed, 12345)
+  assert.equal(next['5'].inputs.sampler_name, 'euler')
+  // 原图未被改动
+  assert.equal(graph['6'].inputs.steps, 15)
+  assert.notEqual(next, graph)
+})
+
+test('applyWorkflowParams 对 KSamplerAdvanced 写 noise_seed 而非 seed（k124）', () => {
+  const graph = structuredClone(GRAPH)
+  graph['5'] = {
+    class_type: 'KSamplerAdvanced',
+    inputs: {
+      noise_seed: 111, steps: 20, cfg: 7, sampler_name: 'euler', scheduler: 'normal',
+      add_noise: 'enable', start_at_step: 0, end_at_step: 20, return_with_leftover_noise: 'disable',
+      positive: ['2', 0], negative: ['3', 0], latent_image: ['4', 0], model: ['1', 0],
+    },
+  }
+  const p = extractWorkflowParams(graph)
+  assert.equal(p.seed, 111, 'extract 应读取 noise_seed')
+  const next = applyWorkflowParams(graph, { nodes: { samplerId: '5' }, seed: 222, steps: 25 })
+  assert.equal(next['5'].inputs.noise_seed, 222)
+  assert.equal(next['5'].inputs.steps, 25)
+  assert.equal('seed' in next['5'].inputs, false, '不应凭空添加 seed 键')
+})
+
+test('applyNodeEdits 按 nodeId 写任意节点参数，不动连线/其他节点/原图', () => {
+  const graph = structuredClone(GRAPH)
+  graph['6'] = {
+    class_type: 'KSampler',
+    inputs: {
+      seed: 777, steps: 15, cfg: 5, sampler_name: 'ddim', scheduler: 'simple',
+      positive: ['2', 0], negative: ['3', 0], latent_image: ['4', 0], model: ['1', 0],
+    },
+  }
+  const next = applyNodeEdits(graph, {
+    '6': { steps: 40, sampler_name: 'euler' },
+    '2': { text: 'a dog' },
+    '4': { width: 800 },
+    '99': { steps: 999 },                       // 不存在的节点跳过
+    '5': { positive: ['6', 0], steps: null },   // 连线 / null 跳过
+    '3': { text: { nested: 1 }, cfg: NaN },     // 对象 / 非有限数跳过
+  })
+  assert.equal(next['6'].inputs.steps, 40)
+  assert.equal(next['6'].inputs.sampler_name, 'euler')
+  assert.equal(next['6'].inputs.cfg, 5)
+  assert.deepEqual(next['6'].inputs.positive, ['2', 0])
+  assert.equal(next['2'].inputs.text, 'a dog')
+  assert.deepEqual(next['2'].inputs.clip, ['1', 1])
+  assert.equal(next['4'].inputs.width, 800)
+  assert.equal(next['5'].inputs.steps, 20)
+  assert.deepEqual(next['5'].inputs.positive, ['2', 0])
+  assert.equal(next['3'].inputs.text, 'blurry, lowres')
+  assert.equal('99' in next, false)
+  assert.equal(graph['6'].inputs.steps, 15, '原图不变')
+  assert.notEqual(next, graph)
 })
 
 test('applyWorkflowParams 改已有 LoRA 节点的名字与强度', () => {

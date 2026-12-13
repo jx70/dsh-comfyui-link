@@ -39,12 +39,15 @@ import {
   CLIP_TYPES,
   collectImages,
   createClient,
+  historyDuration,
   humanDuration,
+  jobDuration,
   inferModelFamily,
   injectPrompt,
   normalizeGraph,
   NO_FALLBACK_NOTE,
   resolveModels,
+  rewritePrompt,
   sleep,
   summarizeGraph,
 } from './lib/comfy.mjs'
@@ -77,6 +80,7 @@ import {
 /** 试点开关的环境变量名（仅用于文案提示，不参与判定）。 */
 const PILOT_ENV_HINT = 'DSH_COMFYUI_MODEL_ENGINE=off 可关闭'
 import { createWorkflowKnowledgeStore } from './lib/workflow-knowledge-store.mjs'
+import { DEFAULT_SCOPE_LORA, createDrawScopeStore, defaultScopePath } from './lib/draw-scope-store.mjs'
 import {
   buildExperience,
   buildRecord,
@@ -86,6 +90,7 @@ import {
 } from './lib/learning.mjs'
 import {
   applyWorkflowParams,
+  applyNodeEdits,
   createWorkspaceStore,
   extractWorkflowParams,
   resolveWorkflow,
@@ -128,8 +133,6 @@ export const Config = z.object({
   img2img: z.object({ enabled: z.boolean().default(false).description('开启图生图（comfy_run mode="img2img"）') }).volatile(),
   upscale: z.object({ enabled: z.boolean().default(false).description('开启算法放大（comfy_upscale）') }).volatile(),
   draw: z.object({
-    unet: z.string().default('').description('默认生图模型（diffusion_models 或 checkpoints 里的文件名）；留空用 diffusion_models 里第一个，没有就用 checkpoints 里第一个'),
-    lora: z.boolean().default(false).description('允许 comfy_run / comfy_review 挂 LoRA'),
     clipType: z.string().default('').description('CLIPLoader.type（stable_diffusion/sdxl/sd3/flux 等）；留空按生图模型系列自动推断'),
     clip: z.string().default('').description('默认文本编码器文件名；留空按生图模型系列自动匹配'),
     vae: z.string().default('').description('默认 VAE 文件名；留空按生图模型系列自动匹配'),
@@ -259,11 +262,13 @@ function unwrapVolatile(value) {
 
 /**
  * 读取当前功能开关（每次都现读 volatile 引用，热编辑即时生效）。
- * 默认：review/img2img/upscale 全关闭；draw.unet 留空（用文件夹里第一个）、draw.lora 关闭；
+ * 默认：review/img2img/upscale 全关闭；
  * draw.clipType/clip/vae 留空（按模型系列自动匹配）；
  * output.dir 留空（图就留在 ComfyUI 自己的 output 里，不额外复制）；
  * loraDocs.dir 留空（挂 LoRA 时不去找提示词文档），maxChars 默认 10000。
- * @returns {{review:{enabled,provider,model,maxAttempts}, img2img:boolean, upscale:boolean, draw:{unet:string,lora:boolean,clipType:string,clip:string,vae:string}, output:{dir:string}, loraDocs:{dir:string,maxChars:number}}}
+ * 生图模型与 LoRA 开关都不在这里：它们按会话各存一份（draw-scope 路由），
+ * 没有全局默认值（LoRA 的新会话默认是「开」，见 DEFAULT_SCOPE_LORA）。
+ * @returns {{review:{enabled,provider,model,maxAttempts}, img2img:boolean, upscale:boolean, draw:{clipType:string,clip:string,vae:string}, output:{dir:string}, loraDocs:{dir:string,maxChars:number}}}
  */
 function readFeatureConfig(config) {
   const review = unwrapVolatile(config?.review) ?? {}
@@ -280,8 +285,6 @@ function readFeatureConfig(config) {
     img2img: (unwrapVolatile(config?.img2img) ?? {}).enabled === true,
     upscale: (unwrapVolatile(config?.upscale) ?? {}).enabled === true,
     draw: {
-      unet: typeof draw.unet === 'string' ? draw.unet : '',
-      lora: draw.lora === true,
       clipType: typeof draw.clipType === 'string' ? draw.clipType.trim() : '',
       clip: typeof draw.clip === 'string' ? draw.clip.trim() : '',
       vae: typeof draw.vae === 'string' ? draw.vae.trim() : '',
@@ -300,9 +303,23 @@ function readFeatureConfig(config) {
 }
 
 /**
- * 生图模型优先级：对话栏里选的（draw.unet）是用户当面点的，优先级最高；
- * 只有它留空（= 自动）时，模型通过 comfy_run 的 unet 参数临时指定的才生效。
- * 两者都空就 undefined，交给 resolveModels 走「文件夹里第一个」。
+ * 生图模型优先级（k129）：本会话自己选的 > comfy_run 的 unet 参数。
+ * 两级都空就 undefined，交给 resolveModels 走「文件夹里第一个」。
+ *
+ * 刻意没有「全局默认」这一层：模型选择默认按会话独立，一个会话换模型
+ * 不影响别的会话，也没有一个改一处就影响所有人的值。
+ *
+ * @param {{sessionUnet?: string, argUnet?: string}} [layers]
+ * @returns {string|undefined}
+ */
+export function resolveDrawModel(layers = {}) {
+  const pick = (value) => (typeof value === 'string' && value.trim() !== '' ? value : undefined)
+  return pick(layers?.sessionUnet) ?? pick(layers?.argUnet)
+}
+
+/**
+ * 旧的两级函数（第一层 + 工具参数），语义与 {@link resolveDrawModel} 一致。
+ * 保留导出与行为不变，老调用点与测试继续可用。
  */
 export function preferModel(drawUnet, argUnet) {
   if (typeof drawUnet === 'string' && drawUnet.trim() !== '') return drawUnet
@@ -965,23 +982,55 @@ const GROUP_QUALITY_RE = /masterpiece|best quality|amazing quality|very aestheti
 const GROUP_META_RE = /模型|作者原话|参数|踩坑|四个坑|一句话|速查|对照|替换表|对照表|使用规则|换装与串味/u
 /** 角色本体章：发色/瞳色/触发词，必须永远并进去（去掉会掉还原度） */
 const GROUP_ANCHOR_RE = /共通|common|锚点|角色本体|identity|基础结构/i
-/** 用户明确在说「穿什么」的字眼：命中它却没认出服装，就该明说「文档里没有这套」而不是抓一套凑数 */
-const OUTFIT_INTENT_RE = /穿|衣|服|装|裙|鞋|帽|cos|outfit|clothes|wear|uniform|dress|shirt|skirt|bikini|swimsuit/i
+/** 用户明确在说「穿什么」的字眼：命中它却没认出服装，就该明说「文档里没有这套」而不是抓一套凑数。
+ *  只收「动词/部件/泛称」，不放具体服装套名（套名进 OUTFIT_BUCKETS）。
+ *  刻意去掉「服」「装」两个单字 —— 它们误报太多（服务/佩服/化妆/安装/假装）。 */
+const OUTFIT_INTENT_RE = /穿|衣|裙|鞋|帽|cos|outfit|clothes|wear|costume|服装|穿搭|衣着|dress|shirt|skirt|bikini|swimsuit|uniform/i
 
 /**
  * 服装同义词桶：文档写「私服」、用户说「便服」，得能对上。
  * 只收真实文档里出现过的写法（不是通用词典），命中靠「归一后互相包含」。
+ * 每桶语义必须单一 —— 泳装/比基尼绝不能和战斗服/cosplay 同桶，
+ * 否则「穿泳装」会误命中战斗服那套（k122 的根因之一）。
  */
 export const OUTFIT_BUCKETS = [
-  ['常服', '私服', '便服', '日常服', 'casual', 'private clothes', 'daily'],
-  ['制服', '校服', 'school uniform', '水手服'],
+  ['常服', '私服', '便服', '日常服', '休闲服', 'casual', 'private clothes', 'daily', 'streetwear'],
+  ['制服', '校服', '学生服', 'school uniform', '水手服', 'sailor uniform', 'seifuku'],
   ['女仆', '女仆装', 'maid', 'maid outfit'],
-  ['服务员', '服务生', 'waitress'],
-  ['旗袍', 'china dress', 'chinese clothes'],
-  ['外套', '大衣', 'coat', 'jacket'],
-  ['睡衣', '家居服', '部屋着', 'roomwear', 'pajamas'],
-  ['战斗服', '战斗', 'battle', 'cosplay', '狼耳', '万圣节', '魔女服', '比基尼', 'bikini', '泳装'],
+  ['服务员', '服务生', '餐厅服', 'waitress', 'cafe uniform'],
+  ['旗袍', 'china dress', 'chinese dress', 'qipao', 'cheongsam'],
+  ['外套', '大衣', '风衣', 'coat', 'jacket', 'overcoat'],
+  ['睡衣', '家居服', '部屋着', 'roomwear', 'pajamas', 'pyjamas', '睡裙'],
+  ['泳装', '泳衣', '水着', '比基尼', 'bikini', 'swimsuit', 'school swimsuit', '競泳水着'],
+  ['战斗服', '战斗装', '战衣', 'battle', 'combat', 'armor', 'battle uniform'],
+  ['cosplay', '万圣节', 'halloween', '魔女服', '女巫服', 'witch', '狼耳', '兽耳'],
+  ['婚纱', '婚礼服', 'wedding dress', 'bride'],
+  ['礼服', '晚礼服', 'party dress', 'evening dress', 'formal dress'],
+  ['和服', '浴衣', 'kimono', 'yukata'],
+  ['连衣裙', '洋装', 'one piece', 'onepiece'],
+  ['西装', '正装', 'suit', 'business suit'],
+  ['运动服', '体操服', 'sportswear', 'gym clothes', 'tracksuit'],
+  ['牛仔', '牛仔裤', 'jeans', 'denim'],
 ]
+
+/**
+ * 用户是否在 prompt 里点名了服装。判据优先级：
+ * 1. 命中任一服装桶词（归一后包含，含中英文同义表达）——最可靠；
+ * 2. 命中泛服装字眼（穿/裙/鞋/帽/dress/skirt…）——「穿婚纱」这类，婚纱已进桶，这里兜底。
+ * 只要判为「点了名」却挑不出组，就该 how='none' 明说「文档里没有这套」，绝不静默拿第一套顶。
+ */
+function outfitMentioned(prompt) {
+  const text = typeof prompt === 'string' ? prompt : ''
+  if (text.trim() === '') return false
+  const np = outfitKey(text)
+  for (const bucket of OUTFIT_BUCKETS) {
+    for (const item of bucket) {
+      const key = outfitKey(item)
+      if (key.length >= 2 && np.includes(key)) return true
+    }
+  }
+  return OUTFIT_INTENT_RE.test(text)
+}
 
 /** 归一到可以互相包含比较的形态：去掉分隔符与括号，全角转半角 */
 function outfitKey(text) {
@@ -1231,7 +1280,7 @@ export function chooseOutfitGroups(groups, prompt, limit) {
     // 命中组名时用「匹配到的那一个名字片段」——`luna_anima_v1, battle` 只说 `battle`，
     // 触发词前缀不是服装名。
     outfit = best.unit ? best.unit.label : (best.name || best.group.head)
-  } else if (OUTFIT_INTENT_RE.test(prompt)) {
+  } else if (outfitMentioned(prompt)) {
     how = 'none'
   } else {
     // 没点名服装：并锚点 + 第一套。若第一组是「一章挂多套」的 units 组，取它的第一个 unit 当默认。
@@ -1248,11 +1297,8 @@ export function chooseOutfitGroups(groups, prompt, limit) {
       picked = [firstSingle]; how = 'first'; outfit = firstSingle.head
     }
   }
-  // 说了服装但文档里没有、而且这篇连角色本体章都没有：至少给一套默认的，别整篇白读
-  if (picked.length === 0 && anchors.length === 0) {
-    const singles = pool.filter((group) => group.units.length < 2)
-    if (singles.length > 0) { picked = [singles[0]]; how = 'none'; outfit = singles[0].head }
-  }
+  // 点名了但文档里没有这套（how='none'）：就只并角色本体锚点，不硬塞第一套。
+  // 硬塞会让「穿婚纱」出图变成校服 —— 这正是 k122「总选第一套」的第二个来源。
   const ordered = [...anchors, ...picked].sort((a, b) => a.index - b.index)
   let used = 0
   const kept = []
@@ -1260,6 +1306,27 @@ export function chooseOutfitGroups(groups, prompt, limit) {
   for (const group of ordered) {
     if (used + group.chars <= limit) { kept.push(group); used += group.chars }
     else skipped.push(group)
+  }
+  // 整组装不下时绝不能一个 tag 都不并：选最贴题的一组按边界收口到预算内。
+  // 这正是 pickPromptBlocks 已有的兜底，tags 路径此前漏了，命中文档却会 text=''。
+  let partial = null
+  if (kept.length === 0 && ordered.length > 0) {
+    const words = promptWords(prompt)
+    const scoreOfGroup = (group) => {
+      const lower = group.text.toLowerCase()
+      let score = 0
+      for (const word of words) if (lower.includes(word)) score += Math.min(4, word.length)
+      return score
+    }
+    const best = [...ordered].sort((a, b) => scoreOfGroup(b) - scoreOfGroup(a) || a.index - b.index)[0]
+    const cut = extractPromptSection(best.text, { maxChars: limit })
+    if (cut.text.length > 0) {
+      partial = { ...best, rawText: best.text, text: cut.text, chars: cut.text.length }
+      kept.push(partial)
+      used = cut.text.length
+      const cutIndex = skipped.indexOf(best)
+      if (cutIndex >= 0) skipped.splice(cutIndex, 1)
+    }
   }
   const negatives = []
   for (const group of kept) {
@@ -1446,7 +1513,7 @@ export function composeDocSection(text, { maxChars = LORA_DOC_MAX_CHARS, prompt 
     totalChars: parsed.totalChars,
     tagChars: usable.reduce((sum, group) => sum + group.chars, 0),
     keptChars: chosen.used,
-    cut: '',
+    cut: chosen.kept.some((group) => group.text !== group.rawText) ? 'hard' : '',
     truncated: restOutfits.length > 0 || chosen.skipped.length > 0,
     blocks: parsed.blocks,
     dropped: parsed.dropped,
@@ -1662,28 +1729,33 @@ export function matchLoraForPrompt(prompt, loras = [], docs = []) {
  * 当前绘图配置 —— 给模型看的那几行。模型看不见输入框左侧的控件，只能靠这里。
  * 没有这个，它就会凭世界知识猜「用 Illustrious 更懂 danbooru tag」这种事。
  *
- * @param {{draw:{unet:string, lora:boolean}, loraDocs:{dir:string, maxChars:number}}} features
+ * k129 起模型选择按会话独立：下拉里选的那份就是这次出图用的模型，
+ * 没选（空）才落到 comfy_run 传的 unet 参数 / 文件夹第一个。
+ * k142 起 LoRA 开关也按会话独立（默认开），不再读全局 config。
+ *
+ * @param {{draw:{clipType?:string, clip?:string, vae?:string}, loraDocs:{dir:string, maxChars:number}}} features
  * @param {Record<string, string[]>} index `client.modelIndex()` 的结果
+ * @param {string} [scopeUnet] 本会话自己选的模型（空/省略 = 没选，走自动）
+ * @param {boolean} [scopeLora] 本会话的 LoRA 开关（省略 = 默认开）
  * @returns {string[]}
  */
-export function describeDrawConfig(features, index = {}) {
-  const draw = features?.draw ?? {}
+export function describeDrawConfig(features, index = {}, scopeUnet = '', scopeLora = DEFAULT_SCOPE_LORA) {
   const docs = features?.loraDocs ?? {}
   const lines = []
-  const fixed = typeof draw.unet === 'string' ? draw.unet.trim() : ''
-  if (fixed.length > 0) {
-    lines.push(`生图模型：${fixed}（固定，comfy_run 传 unet 不会覆盖）`)
+  const own = typeof scopeUnet === 'string' ? scopeUnet.trim() : ''
+  if (own.length > 0) {
+    lines.push(`生图模型：${own}（本会话选的）`)
   } else {
     const diffusion = (index?.diffusion_models ?? [])[0]
     const checkpoint = (index?.checkpoints ?? [])[0]
     const fallback = diffusion ?? checkpoint
     lines.push(fallback
-      ? `生图模型：自动（会用 ${fallback}）`
+      ? `生图模型：自动（会用 ${fallback}；本会话还没选过，可以在输入框左侧的绘图控件里选）`
       : '生图模型：自动（diffusion_models 与 checkpoints 都是空的，得先装模型）')
   }
-  lines.push(draw.lora === true
-    ? 'LoRA：允许挂'
-    : 'LoRA：已关（传 lora 会被拒绝 —— 要在输入框左侧的绘图控件里点开）')
+  lines.push(scopeLora === false
+    ? 'LoRA：已关（本会话关掉了 —— 传 lora 会被拒绝，要在输入框左侧的绘图控件里点开）'
+    : 'LoRA：允许挂（本会话开着）')
   const dir = typeof docs.dir === 'string' ? docs.dir.trim() : ''
   lines.push(dir.length > 0
     ? `提示词文档：${dir}（字数上限 ${docs.maxChars}；挂了 LoRA 会自动把里面挑中的 tag 段并进 prompt）`
@@ -2007,7 +2079,7 @@ export function findNegativeNode(graph, positiveId = null) {
   const nodes = graph && typeof graph === 'object' ? graph : {}
   const encoders = new Set(
     Object.entries(nodes)
-      .filter(([, node]) => node?.class_type === 'CLIPTextEncode')
+      .filter(([, node]) => node?.class_type === 'CLIPTextEncode' || String(node?.class_type ?? '').includes('TextEncodeQwenImage'))
       .map(([id]) => id),
   )
   if (encoders.size === 0) return null
@@ -2228,6 +2300,12 @@ const DRAW_ROUTE = '/api/comfyui/draw-models'
 /** 路由路径：GET /api/comfyui/lora-docs（设置页显示「已识别 N 篇」） */
 const LORA_DOCS_ROUTE = '/api/comfyui/lora-docs'
 
+// ── k129：会话级生图模型（本会话自己选的那一份）────────────────────────────
+// 模型选择默认按会话独立：这条路由只管「这个会话选了哪个」，不碰别的会话，
+// 也没有一个改一处就影响所有人的全局值。
+/** GET /api/comfyui/draw-scope?sessionId=X · POST /api/comfyui/draw-scope */
+const DRAW_SCOPE_ROUTE = '/api/comfyui/draw-scope'
+
 // ── k91：会话视图「ComfyUI」页的数据路由 ──────────────────────────────────
 /** GET /api/comfyui/workspace/snapshot —— 一次拿齐队列 / 任务 / 最近生成记录 */
 const WORKSPACE_SNAPSHOT_ROUTE = '/api/comfyui/workspace/snapshot'
@@ -2323,6 +2401,70 @@ export function apply(ctx, config) {
   const knowledgeStore = createWorkflowKnowledgeStore({
     getRoot: () => resolvedOutputRoot(AbortSignal.timeout(settings.timeoutMs)),
   })
+
+  // k129 / k142：会话级的生图模型与 LoRA 开关（<DSH_HOME>/comfyui-link/draw-scope.json）。
+  // 两者都默认按会话独立：每个会话各存一份，换会话不继承，也没有全局默认值。
+  const drawScopeStore = createDrawScopeStore({ filePath: defaultScopePath() })
+
+  /**
+   * 当前这次工具调用属于哪个会话。取不到（极简 ctx / 测试里的假 exec）就返回 undefined，
+   * 调用方据此跳过会话那层，退化成「自动」，不会因为拿不到 id 就出错。
+   */
+  function sessionIdOf(exec) {
+    const id = exec?.agent?.session?.id
+    return typeof id === 'string' && id.length > 0 ? id : undefined
+  }
+
+  /**
+   * 算出这次出图到底用哪个模型（k129 的优先级链，唯一判定入口）：
+   *   本会话选的 > comfy_run 的 unet 参数 > 文件夹第一个
+   *
+   * 读会话那份失败时只退化成「自动」并记一笔日志 —— 一个附属的偏好文件不该让出图失败。
+   *
+   * @param {object} exec 工具执行上下文
+   * @param {string} [argUnet] comfy_run / comfy_review 传进来的 unet
+   * @returns {Promise<{sessionId?: string, sessionUnet?: string, model: string|undefined}>}
+   */
+  async function drawModelFor(exec, argUnet) {
+    const sessionId = sessionIdOf(exec)
+    let sessionUnet
+    if (sessionId) {
+      try {
+        const got = await drawScopeStore.get(sessionId)
+        if (got.ok && got.unet) sessionUnet = got.unet
+      } catch (error) {
+        log(`draw-scope 读取失败，这次按自动走：${explain(error)}`)
+      }
+    }
+    return {
+      sessionId,
+      sessionUnet,
+      model: resolveDrawModel({ sessionUnet, argUnet }),
+    }
+  }
+
+  /**
+   * 这次调用允不允许挂 LoRA（k142 —— 按会话独立，唯一判定入口）。
+   *
+   * 语义：LoRA 开关跟着会话走，新会话默认**开**（DEFAULT_SCOPE_LORA）；
+   * 谁在自己的绘图控件里关掉，就只影响那个会话。读会话那份失败、或压根拿不到
+   * 会话 id（CLI / 极简 ctx），都落回默认「开」并记一笔 —— 附属的偏好文件不该
+   * 让出图失败，也不该让默认值反过来变成「关」。
+   *
+   * @param {object} exec 工具执行上下文
+   * @returns {Promise<boolean>}
+   */
+  async function loraAllowedFor(exec) {
+    const sessionId = sessionIdOf(exec)
+    if (!sessionId) return DEFAULT_SCOPE_LORA
+    try {
+      const got = await drawScopeStore.get(sessionId)
+      return got.ok && got.lora === false ? false : DEFAULT_SCOPE_LORA
+    } catch (error) {
+      log(`draw-scope 读取失败，LoRA 这次按默认（开）走：${explain(error)}`)
+      return DEFAULT_SCOPE_LORA
+    }
+  }
 
   // 统一任务管理（Job Manager）：登记/状态/并发上限/耗时。并发上限默认 2，
   // 可从配置 jobs.maxConcurrent 覆盖；probeQueue 复用 ComfyUI 的 /queue 探测。
@@ -2617,6 +2759,11 @@ export function apply(ctx, config) {
     hard: '硬切（文档里没找到可收口的边界）',
   }
 
+  /** 文档段非空、且调用方找到了可写节点，才算真正写入 */
+  function appliedCanWrite(targetId, text) {
+    return typeof text === 'string' && text.length > 0 && Boolean(targetId)
+  }
+
   /**
    * 把挑中的文档并进 prompt，并把结果写成给人看的一行（没有就返回空串）。
    * 返回 { prompt, negative, note, budget }：
@@ -2624,7 +2771,7 @@ export function apply(ctx, config) {
    *   negative —— 文档里「负面：」那段 tag（可能为空），调用方并进 negative prompt
    *   budget   —— 结构化的预算信息，调用方可原样带走
    */
-  function applyLoraDoc(lookup, { negative = true } = {}) {
+  function applyLoraDoc(lookup, { negative = true, wrotePositive = true, wroteNegative = true } = {}) {
     const budget = {
       docName: lookup.doc?.name ?? '',
       mode: lookup.mode ?? 'none',
@@ -2691,11 +2838,14 @@ export function apply(ctx, config) {
       }
     }
     if (lookup.text.length === 0) {
-      return { prompt: '', negative: '', note: `提示词文档：${lookup.doc.name} 里没有可用的提示词段${why}${tailText}`, budget }
+      const docNegative = negative ? (lookup.negative ?? '') : ''
+      const negOnly = docNegative.length > 0 ? '；正文为空，仅负面段已并入 negative prompt' : ''
+      return { prompt: '', negative: docNegative, note: `提示词文档：${lookup.doc.name} 里没有可用的提示词段${why}${tailText}${negOnly}`, budget }
     }
+    const writeState = wrotePositive ? '已并入 prompt' : '挑到了文档段，但图里没有可写入的正面提示词节点，未写入'
     const prefix = lookup.mode === 'sole'
-      ? `提示词文档：${lookup.doc.name}（目录里唯一像提示词的那篇，没明确提到这个 LoRA${why}；已并入 prompt，`
-      : `提示词文档：${lookup.doc.name}（按内容挑中${why}；已并入 prompt，`
+      ? `提示词文档：${lookup.doc.name}（目录里唯一像提示词的那篇，没明确提到这个 LoRA${why}；${writeState}，`
+      : `提示词文档：${lookup.doc.name}（按内容挑中${why}；${writeState}，`
     // 挑段与否都要报出「原文多少字 / 实际并了多少字」，不能只留一句「已截断」。
     // tags 模式现在按「套」说：并了哪一套服装、锚点多少字；plain 模式报「切在哪种边界」。
     const outfitNote = budget.section === 'tags'
@@ -2719,7 +2869,9 @@ export function apply(ctx, config) {
       ? `；跳过 ${budget.dropped} 块没有 tag 的说明文字`
       : ''
     const neg = lookup.negativeChars > 0
-      ? `；负面 ${lookup.negativeChars} 字并进了 negative prompt`
+      ? (wroteNegative
+        ? `；负面 ${lookup.negativeChars} 字并进了 negative prompt`
+        : `；负面 ${lookup.negativeChars} 字没写入：图里没有可定位的负面提示词节点`)
       : ''
     const note = outfitNote
       ? `${prefix}${outfitNote}，${size}${skim}${neg}${tailText}）`
@@ -2970,9 +3122,7 @@ export function apply(ctx, config) {
         if (!job) {
           lines.push(`\n任务 ${args.prompt_id} 查不到。它可能已经跑完被清出列表了 —— 用 comfy_result 按 prompt_id 去历史里找。`)
         } else {
-          const took = job.execution_end_time && job.execution_start_time
-            ? ` · 耗时 ${humanDuration(job.execution_end_time - job.execution_start_time)}`
-            : ''
+          const took = (() => { const d = jobDuration(job); return d ? ` · 耗时 ${d.text}` : '' })()
           const status = normalizeStatus(job.status)
           lines.push(`\n任务 ${job.id}`)
           lines.push(`状态：${status}${took} · 输出 ${job.outputs_count ?? 0} 个`)
@@ -2992,9 +3142,7 @@ export function apply(ctx, config) {
       } else {
         lines.push('\n最近任务：')
         for (const job of jobs) {
-          const took = job.execution_end_time && job.execution_start_time
-            ? ` · ${humanDuration(job.execution_end_time - job.execution_start_time)}`
-            : ''
+          const took = (() => { const d = jobDuration(job); return d ? ` · ${d.text}` : '' })()
           lines.push(`  ${job.id}  ${job.status}${took}  输出 ${job.outputs_count ?? 0}`)
         }
       }
@@ -3006,7 +3154,7 @@ export function apply(ctx, config) {
   registerComfyTool({
     name: 'comfy_models',
     description:
-      '看这台 ComfyUI 上有什么：开头是「当前绘图配置」（现在用的生图模型、LoRA 允不允许挂、'
+      '看这台 ComfyUI 上有什么：开头是「当前绘图配置」（本会话的生图模型、本会话的 LoRA 开没开、'
       + '提示词文档目录），然后是各文件夹的模型文件清单，loras 会附上角色别名（中文 / 日文 / 罗马音）。'
       + '画用户点名的角色之前先看这个：在 loras 里找对应文件，把文件名传给 comfy_run 的 lora；'
       + '不确定就传 lora:"auto"。内置模板用 diffusion_models 里的第一个（三件套加载器），'
@@ -3024,7 +3172,20 @@ export function apply(ctx, config) {
       }
       const features = readFeatureConfig(config)
       const lines = ['当前绘图配置：']
-      for (const line of describeDrawConfig(features, index)) lines.push(`  ${line}`)
+      // k129 / k142：把本会话自己选的模型与 LoRA 开关也带上 —— 模型看不见左侧控件
+      let scopeUnet = ''
+      let scopeLora = DEFAULT_SCOPE_LORA
+      const modelSessionId = sessionIdOf(exec)
+      if (modelSessionId) {
+        try {
+          const got = await drawScopeStore.get(modelSessionId)
+          if (got.ok) {
+            scopeUnet = got.unet
+            scopeLora = got.lora !== false
+          }
+        } catch { /* 覆盖表读不到就当默认，别挡着列模型 */ }
+      }
+      for (const line of describeDrawConfig(features, index, scopeUnet, scopeLora)) lines.push(`  ${line}`)
       // 别名的证据在文档目录里；没配目录（或读不了）就只给文件名，不报错
       const aliasDocs = await loadDocAliasInputs(exec.signal)
       // 能力标签只按文件名模式推；配套节点来自本机 object_info（拿不到就只给标签，不阻塞）
@@ -3249,9 +3410,10 @@ export function apply(ctx, config) {
       + '· mode="img2img"：基于一张已有图重绘（先在设置页开启）。给 image_prompt_id（之前出图的 prompt_id），'
       + 'denoise 控制改动幅度（越小越贴近原图）。\n'
       + '· mode="graph"：传自己的 API 格式工作流 { "节点id": { class_type, inputs } }。\n'
+      + '· mode="edit"：改图 —— 复用一张已生成图的**原工作流**、只改提示词重新生图（不走蒙版）。给 image_prompt_id + 新的 prompt。\n'
       + '提交完不会等图 —— 用 comfy_result 拿结果。',
     parameters: params({
-      mode: { type: 'string', enum: ['template', 'img2img', 'graph'], description: 'template=文生图（默认）；img2img=基于已有图重绘；graph=自己传工作流' },
+      mode: { type: 'string', enum: ['template', 'img2img', 'graph', 'edit'], description: 'template=文生图（默认）；img2img=基于已有图重绘；graph=自己传工作流；edit=改图：复用原图工作流、只改提示词重新生图（image_prompt_id + 新 prompt，不走蒙版）' },
       prompt: s('正面提示词。template/img2img 时必填；graph 时给了就写进 CLIPTextEncode'),
       negative: s('负面提示词，template/img2img 有效。省略用通用质量兜底'),
       width: i('宽，默认 1024，要 16 的倍数'),
@@ -3262,7 +3424,7 @@ export function apply(ctx, config) {
       seed: i('随机种子，默认随机。想复现同一张图就传同一个值'),
       sampler: s('采样器，默认 euler；可选值查 comfy_node KSampler'),
       scheduler: s('调度器，默认 simple；可选值查 comfy_node KSampler'),
-      unet: s('生图模型文件名：可以是 diffusion_models 里的扩散模型，也可以是 checkpoints 里的整合包。注意：对话栏左侧选中的模型优先，这里传的 unet 只在那边选的是「自动」时才生效；想临时换模型请让用户在对话栏里改。一旦指定了模型，它用不了就直接报错返回给用户，不会自动换成别的模型；想自动选择就留空'),
+      unet: s('生图模型文件名：可以是 diffusion_models 里的扩散模型，也可以是 checkpoints 里的整合包。注意：优先级是「本会话选 > 这里传的 unet > 文件夹里第一个」，所以这里传的 unet 只在这个会话还没自己选过模型时才生效；想换模型请让用户在输入框左侧的绘图控件里选（只影响那个会话）。一旦指定了模型，它用不了就直接报错返回给用户，不会自动换成别的模型；想自动选择就留空'),
       clip: s('文本编码器文件名，省略按生图模型系列自动匹配（匹配不到才用 text_encoders 里第一个）'),
       vae: s('VAE 文件名，省略按生图模型系列自动匹配（匹配不到才用 vae 里第一个）'),
       clipType: s('CLIPLoader.type（stable_diffusion/sdxl/sd3/flux 等），省略按生图模型系列自动推断；合法值取自本机 /object_info/CLIPLoader'),
@@ -3275,7 +3437,7 @@ export function apply(ctx, config) {
         enum: ['auto', 'off'],
         description: 'auto（默认）= 挂 LoRA 时读设置里的「LoRA 提示词」目录，按内容挑最像这个 LoRA 的那篇，把里面的 tag 段并进 prompt、「负面：」那段并进 negative prompt；off = 这次不查（设置里没选目录时本来就什么都不读）',
       },
-      image_prompt_id: s('img2img 模式的底图来源：之前出图的 prompt_id'),
+      image_prompt_id: s('img2img / edit 模式的底图来源：之前出图的 prompt_id（edit 模式会复用它的原工作流）'),
       denoise: n('img2img 的 denoise，默认 0.6。越小越贴近原图，越大改得越狠'),
       graph: { type: 'object', additionalProperties: true, description: 'mode=graph 的工作流：{ "1": { class_type, inputs } }' },
       prompt_node: s('mode=graph 时，提示词写到哪个节点 id。省略就找第一个 CLIPTextEncode'),
@@ -3294,6 +3456,11 @@ export function apply(ctx, config) {
       let models = null
       // 用户是否明确指定了生图模型（绘图控件选中或工具传了 unet）——决定失败时是否禁止换模型
       let specifiedModel = false
+      // edit 模式：记录改写了哪些提示词字段，供摘要交代
+      let editSummary = ''
+      // 本次真正挂上的 LoRA（graph / edit 只看工作流里的 LoraLoader 节点）：
+      // 即使没有提示词文档，结果里也要说清「没读文档」而不是沉默。
+      let edgeLoraNames = []
 
       if (mode === 'graph') {
         if (!args.graph) throw new Error('mode="graph" 时必须给 graph（API 格式的节点表）')
@@ -3318,6 +3485,7 @@ export function apply(ctx, config) {
             loraNames.push(name)
           }
         }
+        edgeLoraNames = loraNames
         if (loraNames.length > 0) {
           if ((args.lora_doc ?? 'auto') === 'off') {
             loraDocNote = '提示词文档：这次传了 lora_doc:"off"，跳过了文档。'
@@ -3325,16 +3493,17 @@ export function apply(ctx, config) {
             const notes = []
             // 正面写进 prompt_node / 第一个 CLIPTextEncode；负面写进 KSampler 的 negative 那一支
             const positiveTarget = injectedNode
-              ?? Object.entries(graph).find(([, n]) => n.class_type === 'CLIPTextEncode')?.[0]
+              ?? Object.entries(graph).find(([, n]) => n?.class_type === 'CLIPTextEncode')?.[0]
+              ?? Object.entries(graph).find(([, n]) => String(n?.class_type ?? '').includes('TextEncodeQwenImage'))?.[0]
             const negativeTarget = findNegativeNode(graph, positiveTarget)
             for (const loraName of loraNames) {
               const lookup = await lookupLoraDoc(loraName, signal, args.prompt ?? '')
-              const applied = applyLoraDoc(lookup)
-              if (applied.prompt.length > 0) {
-                if (positiveTarget) {
-                  const node = graph[positiveTarget]
-                  node.inputs = { ...node.inputs, text: composeLoraPrompt(node.inputs?.text ?? '', applied.prompt) }
-                }
+              const positiveNode = positiveTarget ? graph[positiveTarget] : null
+              const wrotePositive = appliedCanWrite(positiveTarget, lookup.text)
+              const wroteNegative = appliedCanWrite(negativeTarget, lookup.negative)
+              const applied = applyLoraDoc(lookup, { wrotePositive, wroteNegative })
+              if (applied.prompt.length > 0 && positiveNode) {
+                positiveNode.inputs = { ...positiveNode.inputs, text: composeLoraPrompt(positiveNode.inputs?.text ?? '', applied.prompt) }
               }
               if (applied.negative.length > 0 && negativeTarget) {
                 const node = graph[negativeTarget]
@@ -3343,6 +3512,70 @@ export function apply(ctx, config) {
               if (applied.note) notes.push(applied.note)
             }
             loraDocNote = notes.length > 0 ? notes.join('\n') : ''
+          }
+        }
+      } else if (mode === 'edit') {
+        // 改图 = 复用原图工作流、只改提示词重新生图，绝不走蒙版。
+        // 先把不联网的参数校验走完，再碰 ComfyUI（同 template/img2img 的约束）。
+        if (!args.prompt || args.prompt.trim().length === 0) {
+          throw new Error('mode="edit" 时必须给 prompt（新的提示词，说明要改成什么样）')
+        }
+        if (!args.image_prompt_id) {
+          throw new Error('mode="edit" 必须给 image_prompt_id（要改的那张图，之前出图的 prompt_id）')
+        }
+        // 取回原工作流（索引优先，/history 兜底）；拿不到就照实报，不瞎编。
+        const resolved = await resolveWorkflow({ store: workspaceStore, client, promptId: args.image_prompt_id })
+        if (!resolved.ok || !resolved.graph) {
+          throw new Error(`改图取原工作流失败：${resolved.reason ?? '没拿到工作流'}`)
+        }
+        graph = normalizeGraph(resolved.graph)
+        const rw = rewritePrompt(graph, { prompt: args.prompt, negative: args.negative })
+        if (rw.positive === null) {
+          throw new Error('原工作流里没有可改的提示词节点（CLIPTextEncode / TextEncodeQwenImage*），改不了提示词。')
+        }
+        editSummary = rw.changed.join(' / ')
+        edgeLoraNames = []
+        {
+          const seen = new Set()
+          for (const node of Object.values(graph)) {
+            const name = node?.inputs?.lora_name
+            const ct = node?.class_type
+            if ((ct === 'LoraLoader' || ct === 'LoraLoaderModelOnly')
+              && typeof name === 'string' && name.trim() !== '' && !seen.has(name)) {
+              seen.add(name); edgeLoraNames.push(name)
+            }
+          }
+        }
+        // edit 复用原工作流时同样兑现「挂了 LoRA 就必须用提示词文档」。
+        // 写进 rewritePrompt 刚命中的正面节点，负面从 KSampler.negative 反查。
+        if (edgeLoraNames.length > 0) {
+          if ((args.lora_doc ?? 'auto') === 'off') {
+            loraDocNote = '提示词文档：这次传了 lora_doc:"off"，跳过了文档。'
+          } else {
+            const notes = []
+            const positiveTarget = rw.positive?.nodeId ?? null
+            const positiveField = rw.positive?.field ?? 'text'
+            const negativeTarget = rw.negative?.nodeId ?? findNegativeNode(graph, positiveTarget)
+            const negativeField = rw.negative?.field ?? 'text'
+            for (const loraName of edgeLoraNames) {
+              const lookup = await lookupLoraDoc(loraName, signal, args.prompt ?? '')
+              const wrotePositive = appliedCanWrite(positiveTarget, lookup.text)
+              const wroteNegative = appliedCanWrite(negativeTarget, lookup.negative)
+              const applied = applyLoraDoc(lookup, { wrotePositive, wroteNegative })
+              if (applied.prompt.length > 0 && positiveTarget) {
+                const node = graph[positiveTarget]
+                const prev = node.inputs?.[positiveField] ?? ''
+                node.inputs = { ...node.inputs, [positiveField]: composeLoraPrompt(prev, applied.prompt) }
+              }
+              if (applied.negative.length > 0 && negativeTarget) {
+                const node = graph[negativeTarget]
+                const prev = node.inputs?.[negativeField] ?? ''
+                node.inputs = { ...node.inputs, [negativeField]: composeNegative(prev, applied.negative) }
+              }
+              if (applied.note) notes.push(applied.note)
+            }
+            loraDocNote = notes.join('\n')
+            editSummary = rw.changed.join(' / ')
           }
         }
       } else if (mode === 'template' || mode === 'img2img') {
@@ -3377,10 +3610,10 @@ export function apply(ctx, config) {
           }
         }
 
-        if (args.lora && !features.draw.lora) {
+        if (args.lora && !await loraAllowedFor(exec)) {
           throw new Error(autoLora
-            ? `LoRA 没开启：lora:"auto" 挑中了 ${autoLora}，但输入框左侧的 LoRA 开关是关的 —— 让用户点开再来。`
-            : 'LoRA 没开启：在输入框左侧的绘图控件里把 LoRA 打开再来。')
+            ? `LoRA 没开启：lora:"auto" 挑中了 ${autoLora}，但这个会话的 LoRA 开关是关的 —— 让用户点开再来。`
+            : 'LoRA 没开启：这个会话关掉了 LoRA（开关按会话存，只对关掉它的那个会话生效）—— 在输入框左侧的绘图控件里点开再来。')
         }
 
         // 挂 LoRA 时先看一遍提示词文档（纯本地读文件，不联网），
@@ -3411,7 +3644,8 @@ export function apply(ctx, config) {
           const raw = info?.input?.required?.type?.[0]
           if (Array.isArray(raw) && raw.length > 0) allowedClipTypes = raw
         } catch { /* 接口不可用就用兜底 */ }
-        const chosenUnset = preferModel(features.draw.unet, args.unet)
+        const drawPick = await drawModelFor(exec, args.unet)
+        const chosenUnset = drawPick.model
         specifiedModel = Boolean(chosenUnset)
         models = resolveModels(index, {
           unet: chosenUnset,
@@ -3419,8 +3653,8 @@ export function apply(ctx, config) {
           vae: args.vae || features.draw.vae || undefined,
           clipType: args.clipType || features.draw.clipType || undefined,
           allowedClipTypes,
-          // 用户明确指定了生图模型（绘图控件选中或工具传了 unet）：任一步用不了就直接报错，
-          // 绝不静默换成别的模型。留空（自动）时不加这道闸。
+          // 用户明确指定了生图模型（本会话选过 / 工具传了 unet）：任一步用不了
+          // 就直接报错，绝不静默换成别的模型。留空（自动）时不加这道闸。
           strict: specifiedModel,
         })
 
@@ -3479,7 +3713,21 @@ export function apply(ctx, config) {
         `已提交${args.title ? `「${args.title}」` : ''} · prompt_id: ${submitted.promptId}`,
         `队列号 ${submitted.number ?? '?'} · ${summary.count} 个节点：${byClass}`,
       ]
-      if (mode === 'template' || mode === 'img2img') {
+      if (mode === 'edit') {
+        // 改图摘要：复用原工作流、只改了提示词；模型按实际加载器读（节点号各家不同）
+        lines.push('复用原工作流 · 只改提示词 · 未用蒙版')
+        const loaders = Object.values(graph).filter((n) => ['UNETLoader', 'CheckpointLoaderSimple'].includes(n.class_type))
+        if (loaders.length > 0) {
+          const inputs = loaders[0].inputs ?? {}
+          if (inputs.ckpt_name) lines.push(`模型：${inputs.ckpt_name}（整合包）`)
+          else {
+            const clipNode = Object.values(graph).find((n) => n.class_type === 'CLIPLoader')
+            const vaeNode = Object.values(graph).find((n) => n.class_type === 'VAELoader')
+            lines.push(`模型：${inputs.unet_name ?? '?'} + ${clipNode?.inputs?.clip_name ?? '?'} + ${vaeNode?.inputs?.vae_name ?? '?'}`)
+          }
+        }
+        if (editSummary) lines.push(`已改提示词：${editSummary}`)
+      } else if (mode === 'template' || mode === 'img2img') {
         // 整合包和「三件套」的节点号不同，摘要按实际加载器读，别写死
         const head = graph[1]?.inputs ?? {}
         if (head.ckpt_name) {
@@ -3510,7 +3758,7 @@ export function apply(ctx, config) {
       // 挂 LoRA 时把文档那笔账交代清楚：命中了哪篇 / 没命中 / 目录没配
       if (loraDocNote) lines.push(loraDocNote)
       // 没挂 LoRA 也别装没事：配了文档目录却说不知道该挂谁，是最容易「图不像」的场景
-      if (!loraDocNote && !args.lora && (mode === 'template' || mode === 'img2img') && features.loraDocs.dir) {
+      if (!loraDocNote && !args.lora && edgeLoraNames.length === 0 && features.loraDocs.dir) {
         lines.push('提示词文档：这次没传 lora，没读文档。画具体角色就传 lora:"auto"（按角色名挑），或直接把 LoRA 文件名给 lora。')
       }
       lines.push('')
@@ -3587,9 +3835,7 @@ export function apply(ctx, config) {
         queueInfo = waited.queueInfo ?? ''
       }
 
-      const took = job?.execution_end_time && job?.execution_start_time
-        ? ` · 耗时 ${humanDuration(job.execution_end_time - job.execution_start_time)}`
-        : ''
+      const took = (() => { const d = jobDuration(job); return d ? ` · 耗时 ${d.text}` : '' })()
       const lines = [`任务 ${args.prompt_id}`, `状态：${job?.status ?? lastStatus}${took}`]
 
       if (reason === 'timeout') {
@@ -3855,10 +4101,15 @@ export function apply(ctx, config) {
         lora = resolvedAuto.pick
         if (!lora) loraDocNote = resolvedAuto.note
       }
-      if (lora && !features.draw.lora) {
+      if (lora && !await loraAllowedFor(exec)) {
         throw new Error(args.lora === 'auto'
-          ? `LoRA 没开启：lora:"auto" 挑中了 ${lora}，但输入框左侧的 LoRA 开关是关的 —— 让用户点开再来。`
-          : 'LoRA 没开启：在输入框左侧的绘图控件里把 LoRA 打开再来。')
+          ? `LoRA 没开启：lora:"auto" 挑中了 ${lora}，但这个会话的 LoRA 开关是关的 —— 让用户点开再来。`
+          : 'LoRA 没开启：这个会话关掉了 LoRA（开关按会话存，只对关掉它的那个会话生效）—— 在输入框左侧的绘图控件里点开再来。')
+      }
+      if (!lora && features.loraDocs.dir) {
+        loraDocNote = loraDocNote
+          ? `${loraDocNote}\n提示词文档：这次没挂上 LoRA，没读文档。`
+          : '提示词文档：这次没挂 LoRA，没读文档。'
       }
       if (lora) {
         if ((args.lora_doc ?? 'auto') === 'off') {
@@ -3911,14 +4162,17 @@ export function apply(ctx, config) {
           const raw = info?.input?.required?.type?.[0]
           if (Array.isArray(raw) && raw.length > 0) allowedClipTypes = raw
         } catch { /* 接口不可用就用兜底 */ }
+        // k129：重画沿用同一条优先级链（本会话选过的 > 无参数）
+        const reviewPick = await drawModelFor(exec)
+        const reviewUnet = reviewPick.model
         const models = resolveModels(index, {
-          unet: features.draw.unet || undefined,
+          unet: reviewUnet,
           clip: features.draw.clip || undefined,
           vae: features.draw.vae || undefined,
           clipType: features.draw.clipType || undefined,
           allowedClipTypes,
-          // 重画时如果在绘图控件指定了生图模型，它用不了就直接报错，不换模型。
-          strict: Boolean(features.draw.unet),
+          // 重画时只要定了模型（本会话选过），它用不了就直接报错，不换模型。
+          strict: Boolean(reviewUnet),
         })
         for (const warning of models?.warnings ?? []) {
           if (!modelWarnings.includes(warning)) modelWarnings.push(warning)
@@ -4989,6 +5243,60 @@ export function apply(ctx, config) {
     } catch (error) {
       log(`LoRA 提示词目录路由没挂上：${error?.message ?? error}`)
     }
+    // ── k129 / k142：会话级生图模型与 LoRA 开关（读 / 写本会话自己那份）────
+    // 刻意不做「写全局」的入口：模型选择与 LoRA 开关都按会话独立，一个会话动一下只影响它自己。
+    try {
+      scope.effect(() => connection.fetch.register({
+        path: DRAW_SCOPE_ROUTE,
+        methods: ['GET', 'POST'],
+        requestBody: 'buffered',
+        fetch: async (request) => {
+          const url = new URL(request.url)
+          const fromQuery = url.searchParams.get('sessionId')
+          if (request.method === 'GET') {
+            const sessionId = (fromQuery ?? '').trim()
+            if (!sessionId) return jsonResponse({ ok: false, reason: 'sessionId 必填' }, 400)
+            const got = await drawScopeStore.get(sessionId)
+            if (!got.ok) return jsonResponse({ ok: false, reason: got.reason }, 400)
+            return jsonResponse({ ok: true, unet: got.unet, lora: got.lora })
+          }
+          let payload = {}
+          try {
+            const text = await request.text()
+            if (text.trim().length > 0) {
+              const parsed = JSON.parse(text)
+              if (parsed && typeof parsed === 'object') payload = parsed
+            }
+          } catch {
+            return jsonResponse({ ok: false, reason: '请求体要是 JSON' }, 400)
+          }
+          const sessionId = typeof payload.sessionId === 'string' ? payload.sessionId.trim() : ''
+          if (!sessionId) return jsonResponse({ ok: false, reason: 'sessionId 必填' }, 400)
+          // 两个字段各自独立：给了才改，没给就不动（不会出现「开 LoRA 把模型选择覆盖成空」）
+          const patch = {}
+          // unet 传空串 = 清除本会话的模型选择，回到「自动」
+          if ('unet' in payload) patch.unet = typeof payload.unet === 'string' ? payload.unet : ''
+          if ('lora' in payload) {
+            if (typeof payload.lora !== 'boolean') {
+              return jsonResponse({ ok: false, reason: 'lora 必须是 true/false' }, 400)
+            }
+            patch.lora = payload.lora
+          }
+          if (Object.keys(patch).length === 0) {
+            return jsonResponse({ ok: false, reason: '没有要写入的字段' }, 400)
+          }
+          try {
+            const saved = await drawScopeStore.set(sessionId, patch)
+            if (!saved.ok) return jsonResponse({ ok: false, reason: saved.reason }, 400)
+            return jsonResponse({ ok: true, unet: saved.unet, lora: saved.lora })
+          } catch (error) {
+            return jsonResponse({ ok: false, reason: explain(error) }, 500)
+          }
+        },
+      }), 'comfyui: /api/comfyui/draw-scope 路由')
+    } catch (error) {
+      log(`会话生图偏好路由没挂上：${error?.message ?? error}`)
+    }
     // ── 唯一一条会写、也会阻塞的路由：弹原生文件夹选择框 ────────────────
     // 它只回传「用户点了哪个目录」，不落盘；写配置仍然走设置页的「保存」。
     // 连点两次会被 picking 挡住（第一次没关之前第二个框会把用户搞懵）。
@@ -5044,7 +5352,7 @@ export function apply(ctx, config) {
         const key = `${img.type ?? 'output'}|${img.subfolder ?? ''}|${img.filename}`
         return !deletedKeys.has(key)
       })
-      const [queue, jobs, generated, samplerInfo, loraFiles, historyList] = await Promise.all([
+      const [queue, jobs, generated, samplerInfo, loraFiles, historyList, clipInfo, modelFolders] = await Promise.all([
         client.queue({ signal }).catch(() => ({ queue_running: [], queue_pending: [] })),
         client.jobs({ limit: 20, signal }).catch(() => []),
         // 展示全部索引记录（recent 上限已放宽到 2000），别让老图被 recent(20) 挤掉。
@@ -5052,7 +5360,18 @@ export function apply(ctx, config) {
         client.nodeInfo('KSampler', { signal }).catch(() => null),
         client.models('loras', { signal }).catch(() => []),
         client.history(40, { signal }).catch(() => []),
+        // 通用节点编辑器的枚举选项：CLIPLoader.type + 各模型文件夹文件名
+        client.nodeInfo('CLIPLoader', { signal }).catch(() => null),
+        Promise.all(['checkpoints', 'diffusion_models', 'vae', 'text_encoders']
+          .map((folder) => client.models(folder, { signal }).catch(() => []))),
       ])
+      const modelFoldersByName = {
+        checkpoints: Array.isArray(modelFolders[0]) ? modelFolders[0] : [],
+        diffusion_models: Array.isArray(modelFolders[1]) ? modelFolders[1] : [],
+        vae: Array.isArray(modelFolders[2]) ? modelFolders[2] : [],
+        text_encoders: Array.isArray(modelFolders[3]) ? modelFolders[3] : [],
+        loras: Array.isArray(loraFiles) ? loraFiles : [],
+      }
       // 已删的图不再回显：索引、history 补全、history 合成记录、jobs 缩略图四处都要过滤，
       // 否则 ComfyUI 原生 /history 有这条记录时删完刷新又会冒出来。
       for (const rec of generated) {
@@ -5077,11 +5396,16 @@ export function apply(ctx, config) {
       // 工作流选择器共用同一份数据（队列此前已靠 jobs[].images 出图）。
       const knownIds = new Set(generated.map((rec) => String(rec?.promptId ?? '')))
       const imagesById = new Map()
+      const durationById = new Map()
       if (Array.isArray(historyList)) {
         for (const h of historyList) {
           const pid = String(h?.promptId ?? '')
           const imgs = h?.entry ? filterDeleted(collectImages(h.entry)) : []
           if (imgs.length) imagesById.set(pid, imgs)
+          // history 的 execution_start / execution_success 与 jobs 时间一致，
+          // 给最近 20 条以外的老记录也补上耗时来源。
+          const histDuration = historyDuration(h?.entry)
+          if (pid && histDuration) durationById.set(pid, histDuration)
           // 索引里没这条 → 合成一条展示记录（不落盘）
           if (pid && !knownIds.has(pid)) {
             const rec = historyToRecord(pid, h.entry)
@@ -5099,10 +5423,25 @@ export function apply(ctx, config) {
       }
       // 最近生成的排前面：合成的 history 记录没 createdAt，放索引记录之后。
       generated.sort((a, b) => String(b?.createdAt ?? '').localeCompare(String(a?.createdAt ?? '')))
+      // 给每条生成记录补上 duration（jobs 优先，history 兜底）。
+      // 前端「最近完成」直接读 rec.duration，覆盖范围不再受 jobs 的 limit 限制。
+      for (const rec of generated) {
+        const pid = String(rec?.promptId ?? '')
+        if (!pid || rec?.duration) continue
+        const d = durationById.get(pid)
+        rec.duration = d?.text ?? ''
+      }
       const jobsWithImages = (Array.isArray(jobs) ? jobs : []).map((job) => {
         const id = String(job?.id ?? job?.prompt_id ?? '')
         const imgs = id ? imagesById.get(id) : null
-        return imgs ? { ...job, images: imgs } : job
+        const duration = jobDuration(job)
+        return {
+          ...job,
+          ...(imgs ? { images: imgs } : {}),
+          // 队列面板按这两个字段显示耗时：无时间字段的旧任务为空串，前端据此不渲染。
+          duration: duration?.text ?? '',
+          durationLive: duration?.live ?? false,
+        }
       })
       let online = true
       let offlineReason = ''
@@ -5125,6 +5464,8 @@ export function apply(ctx, config) {
         generated,
         samplers: enumOf(samplerInfo, 'sampler_name'),
         schedulers: enumOf(samplerInfo, 'scheduler'),
+        clipTypes: enumOf(clipInfo, 'type'),
+        modelFolders: modelFoldersByName,
         loras: Array.isArray(loraFiles) ? loraFiles : [],
       }
     }
@@ -5232,7 +5573,13 @@ export function apply(ctx, config) {
           }
           try {
             // 视图上改的参数在这里写回原图：节点 id / 连线 / 其余节点原样保留。
-            const edited = payload?.params ? applyWorkflowParams(rawGraph, payload.params) : rawGraph
+            // edits = 选中任意节点的表单写回；params = 整表草稿（LoRA 增删必须走这条，
+            // 因为 applyWorkflowParams → rebuildLoraChain 才能增删节点并重接 model/clip 链）。
+            // 两者可以同时给：先就地写 edits，再在结果上应用 params（LoRA 列表 id 仍对应
+            // edits 之前的图，rebuildLoraChain 会按现状重建链，不冲突）。
+            let edited = rawGraph
+            if (payload?.edits) edited = applyNodeEdits(edited, payload.edits)
+            if (payload?.params) edited = applyWorkflowParams(edited, payload.params)
             const normalized = normalizeGraph(edited)
             const submitted = await submitAndIndex(normalized, {
               signal: AbortSignal.timeout(settings.timeoutMs),
@@ -5310,12 +5657,18 @@ export function apply(ctx, config) {
                 + '不要凭世界知识猜该用哪个模型，也不要直接上 Python/PIL/rembg/GrabCut 硬做 —— 本机往往已有现成能力。',
               '参考图指令编辑：qwen_image 系列配 TextEncodeQwenImage21 这类节点，把图作为参考图送进去、'
                 + '用提示词说要改什么，graph 模式直出；这类任务不必先算蒙版或抠图。',
-              '「绘图模式」的会话里，输入框左侧有绘图控件：默认生图模型与 LoRA 开关都在那里选，' +
+              '改图（对已生成的图说「改成 XX / 去掉 XX / 换成 XX」）= 复用这张图的**原工作流**、只改提示词重新生图：'
+                + '用 comfy_run mode="edit"（image_prompt_id + 新 prompt），不要为改图去算蒙版/抠图，也不要转 qwen 参考图编辑。'
+                + '只有用户明确要「抠图 / 透明底」才查 matting、明确要「局部遮罩重绘」才用 inpaint，并在结果里说明为什么走蒙版。',
+              '「绘图模式」的会话里，输入框左侧有绘图控件：本会话的生图模型与 LoRA 开关都在那里选，' +
                 '模型列表分两组 —— 扩散模型（diffusion_models，三件套加载器）和整合包（checkpoints，' +
                 '一个文件就带 MODEL/CLIP/VAE）。' +
-                '对话栏选的模型优先；只有它停在「自动」时，comfy_run 的 unet 参数才生效。' +
+                '生图模型按会话独立：控件里选的那份只属于这个会话，换会话不继承，也没有全局默认值。' +
+                '优先级：本会话选的 > comfy_run 的 unet 参数 > 文件夹里第一个。' +
+                'LoRA 开关同样按会话独立（新会话默认开）：某个会话关掉它只影响那一个会话，' +
+                '在别的会话照样能挂。' +
                 '⚠️ 你看不到那边选了什么 —— 想知道就用 comfy_models，它开头会报「当前绘图配置」' +
-                '（正在用哪个模型、LoRA 允不允许挂、提示词目录配了没有）。别凭世界知识猜该用哪个模型。' +
+                '（本会话选的 / 自动、本会话的 LoRA 开没开、提示词目录配了没有）。别凭世界知识猜该用哪个模型。' +
                 'LoRA 没开就别传 lora；开了但不知道挂哪个，传 lora:"auto" 让插件按 prompt 里的角色名挑' +
                 '（中文 / 日文 / 罗马音都认，认不出或认出多个它都会说明，不瞎挂）。' +
                 '别的模式没有这两个控件，要指定模型就显式传 unet。',

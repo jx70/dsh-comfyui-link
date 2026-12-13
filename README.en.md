@@ -61,6 +61,8 @@ Restart DSH afterwards: the new-session mode menu should show Draw mode, and Set
 
 Easiest inside a **draw mode** session (model and LoRA controls sit left of the input box); other modes work too but need an explicit `unet` and cannot use LoRA.
 
+Both the generation model and the LoRA toggle are **per session** (k129 / k142): whatever you pick in the controls left of the input box belongs to that session alone, is not inherited by other sessions, and there is no global default or "make this global" switch. Both are stored in `<DSH_HOME>/comfyui-link/draw-scope.json`: a new session starts with the model at "Auto (default model)" and LoRA **on**. Precedence: this session's pick > `unet` passed to `comfy_run` > first entry under `diffusion_models`.
+
 | Want | Say | Path |
 | --- | --- | --- |
 | Generate | "a little robot by a rainy window, warm desk lamp, 832×832, 24 steps" | `comfy_run` → `comfy_result` |
@@ -84,6 +86,8 @@ DSH Settings → ComfyUI Bridge. Edits collect as a draft; **Save** writes them 
 | Output | `dir` | empty | Copy destination; empty keeps images in ComfyUI's own output. Picker button only, no text input |
 | LoRA docs | `dir` | empty | Prompt document folder; empty reads nothing |
 | | `maxChars` | 10000 | Max characters merged per doc (prompt must not exceed 10,000 characters) |
+
+The generation model is not a settings-page item: each session picks its own in the dropdown left of the input box, stored in `<DSH_HOME>/comfyui-link/draw-scope.json`; empty means auto (first under `diffusion_models`).
 
 Switches ship off on purpose: install and generate immediately, opt in to the rest. `save_to` overrides per call; existing files get a `-1` / `-2` suffix instead of being overwritten.
 

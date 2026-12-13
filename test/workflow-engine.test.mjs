@@ -36,6 +36,21 @@ test('classifyTask 识别任务类型与置信度', () => {
   assert.equal(t4.confidence, 'low')
 })
 
+test('classifyTask：「改成/换成」归为 img2img（改提示词重新生图），不是蒙版', () => {
+  // k126 核心：改图是「复用原工作流改提示词」，不是 inpaint/reference_edit
+  const t1 = classifyTask('把这件外套改成红色连衣裙')
+  assert.equal(t1.primary, 'img2img')
+  assert.ok(t1.types.includes('img2img'))
+
+  const t2 = classifyTask('把背景换成雪山')
+  assert.equal(t2.primary, 'img2img')
+  assert.ok(t2.types.includes('img2img'))
+
+  // 只有明确说「遮罩/蒙版」才归 inpaint
+  const t3 = classifyTask('只重绘脸部这块遮罩区域')
+  assert.equal(t3.primary, 'inpaint')
+})
+
 test('profileWorkflow 抽画像（类别/输出/采样器/模型）', () => {
   const p = profileWorkflow(TXT2IMG)
   assert.ok(p.hasOutput)

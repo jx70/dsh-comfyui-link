@@ -87,6 +87,10 @@ const unescapeHtml = (s) => s.replace(/&amp;/g, '&')
       reviewNote: res.text.includes('reviewNote'),
       features: res.text.includes('data-comfy-sec-head') && res.text.includes('data-comfy-sub'),
       savebar: res.text.includes('data-comfy-savebar'),
+      // k134：绘图控件的乐观写入队列（点 LoRA / 切模型不再等后端往返）
+      drawWriter: res.text.includes('createDrawWriter'),
+      drawWriterErr: res.text.includes('data-comfy-drawerr'),
+      drawWriterHint: res.text.includes('drawWriteRejected'),
     }
     console.log(`  ${path.slice(0, 72)}…`)
     console.log(`    → ${res.status}，${res.text.length} 字节；${Object.entries(marks).map(([k, v]) => `${k}=${v}`).join(' ')}`)

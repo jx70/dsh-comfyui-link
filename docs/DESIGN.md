@@ -80,7 +80,9 @@
 
 输入框左侧的绘图控件要的是另一份清单：ComfyUI 的 `diffusion_models` / `checkpoints` / `text_encoders` / `vae` / `loras` 文件名。那份东西在 `client.modelIndex()` 里，浏览器同样拿不到（还要防 CORS），所以再开一条 `/api/comfyui/draw-models`。
 
-设置页里「LoRA 提示词」那一栏还要第三份：目录里认到了哪几篇候选、其中几篇像提示词（按内容打分，不看文件名对齐）。那是一次磁盘遍历 + 逐篇读文本，同样只能在宿主侧做，于是有 `/api/comfyui/lora-docs`。四条路由（含后面那节讲的 `POST /api/comfyui/pick-directory`）都由 `mountDataRoutes` 里各自的 `scope.effect` 注册。
+设置页里「LoRA 提示词」那一栏还要第三份：目录里认到了哪几篇候选、其中几篇像提示词（按内容打分，不看文件名对齐）。那是一次磁盘遍历 + 逐篇读文本，同样只能在宿主侧做，于是有 `/api/comfyui/lora-docs`。五条路由（含后面那节讲的 `POST /api/comfyui/pick-directory`，以及 k129 的 `/api/comfyui/draw-scope`）都由 `mountDataRoutes` 里各自的 `scope.effect` 注册。
+
+**k129：生图模型为什么单独一份数据。** 生图模型**按会话独立** —— 每个会话各选各的，没有全局默认值。这份「某个会话用哪个模型」既不属于全局配置，也不该波及别的会话，于是 `/api/comfyui/draw-scope`（GET / POST，按 `sessionId`）读写 `lib/draw-scope-store.mjs` 维护的会话表（`<DSH_HOME>/comfyui-link/draw-scope.json`）。这条路由**刻意没有任何回写 settings 的路径**，`draw` 段里也没有 `unet` 这个字段。优先级判定只有 `resolveDrawModel({sessionUnet, argUnet})` 一个入口，`comfy_run` 与 `comfy_review` 都走它。
 
 **这条路由不能用 `webServer.register`。** DSH 把整个 `/api` 前缀挂在 connection 的信任栅栏后面：
 
@@ -274,14 +276,14 @@ comfy_review(prompt_id, requirement[, reference_prompt_id])
 │      ↓ false
 │   还有重试额度？ 否 → 结束，返回最后一轮
 │      ↓ 是
-│   用 new_prompt 重画（沿用底图尺寸、`draw.unet` 与 LoRA 设置）
+│   用 new_prompt 重画（沿用底图尺寸、本会话选的模型与 LoRA 设置）
 └── 第 1..maxAttempts 轮：同上
 ```
 
 几个实现细节：
 
 - **审图模型来自设置页**：`review.provider` / `review.model`，两个都留空则回退到当前会话的模型（`exec.agent.options`）。所以「审图模型」和「画图的模型」可以是两个不同的模型。
-- **重画用哪个生图模型**：`draw.unet`（绘图控件选的那个）；没选就退回 `diffusion_models` 里第一个，再退回 `checkpoints` 里第一个。这样「审图不满意 → 重画」出来的仍是同一风格，不会忽然换成文件夹里第一个模型。三件套下 CLIP / VAE / `clipType` 同样按 `pickCompatible` 系列匹配（可受 `draw.clipType` / `draw.clip` / `draw.vae` 覆盖），搭配提醒写进 `comfy_review` 结果。
+- **重画用哪个生图模型**：`resolveDrawModel` 的两级链（本会话选的 > 文件夹第一个）；都没设就退回 `diffusion_models` 里第一个，再退回 `checkpoints` 里第一个。这样「审图不满意 → 重画」出来的仍是同一风格，不会忽然换成文件夹里第一个模型。三件套下 CLIP / VAE / `clipType` 同样按 `pickCompatible` 系列匹配（可受 `draw.clipType` / `draw.clip` / `draw.vae` 覆盖），搭配提醒写进 `comfy_review` 结果。
 - **参考图不是要求的一部分**：`reference_prompt_id` 的图只是拿来比对的参照物，图里的内容（比如参考图是海边）不该被算进「必须还原」的要求里。提示词里明确写了这一点，否则模型会拿参考图的背景当要求。
 - **模型输出是 JSON**：`llm.stream()` 收 `text-delta` 拼起来再 `JSON.parse`。解析失败按「不满意 + 无新提示词」处理，不会崩。
 - **`maxAttempts` 的语义是「重画次数」**，不含首轮。所以 `maxAttempts=1` 最多出 2 张图（首图 + 1 次重画）。
@@ -318,15 +320,17 @@ function unwrapVolatile(value) {
 
 三个功能各有开关，关着的时候对应入口要**在发起 HTTP 之前**就报错，而不是等 ComfyUI 那边失败：
 
-| 开关 | 拦的是什么 | 报错 |
-| --- | --- | --- |
-| `img2img.enabled` | `comfy_run` 的 `mode="img2img"` | 提示去设置页开启 |
-| `draw.lora` | `comfy_run` 的 `lora` 参数、`comfy_review` 的 `lora` 参数 | 提示去**输入框左侧的绘图控件**打开 |
-| `upscale.enabled` | `comfy_upscale` 整个工具 | 提示去设置页开启 |
+| 开关 | 作用域 | 拦的是什么 | 报错 |
+| --- | --- | --- | --- |
+| `img2img.enabled` | 全局（设置页 volatile） | `comfy_run` 的 `mode="img2img"` | 提示去设置页开启 |
+| `draw-scope.json` 里的会话 `lora` | **按会话独立**（新会话默认开） | `comfy_run` / `comfy_review` 的 `lora` 参数 | 提示去**输入框左侧的绘图控件**打开 |
+| `upscale.enabled` | 全局（设置页 volatile） | `comfy_upscale` 整个工具 | 提示去设置页开启 |
 
-`draw.lora` 与另外两个不同：它不在设置页，而在会话输入框左侧那颗胶囊上（只有绘图模式可见），因为它是**逐次出图的选择**，不是全局策略。`draw.unet` 同理 —— 它只是「省略 `unet` 时用哪个模型」，指定了也不冲突，所以不拦。
+LoRA 开关与另外两个不同：它不在设置页，而在会话输入框左侧那颗胶囊上（只有绘图模式可见），因为它是**逐次出图的选择**，不是全局策略。生图模型（k129）与 LoRA 开关（k142）都**按会话独立**：输入框左侧控件选的那份存 `<DSH_HOME>/comfyui-link/draw-scope.json` 的 `sessions[sessionId]` 下，换会话不继承、没有全局键、也没有「设为全局」入口。生图模型只是「省略 `unet` 时用哪个模型」，指定了也不冲突，所以不拦。
 
-报错文案统一带「开启」字样，`test/registration.test.mjs` 用 `/没开启|开启/` 匹配。这样做的原因：模型很容易顺手就调 `comfy_upscale`，如果等它跑到 HTTP 层才发现功能没开，报错会变成「连接失败」这种误导性的东西。
+LoRA 的唯一判定入口是 `loraAllowedFor(exec)`（`index.js`）：只在本会话 `lora === false` 时拦；拿不到 session id 或读失败都落回默认「开」。`comfy_models` 的「当前绘图配置」也报本会话开关，不读配置残留。
+
+`img2img` / `upscale` 的报错文案统一带「开启」字样；LoRA 的文案带「没开启 / 输入框左侧」。这样做的原因：模型很容易顺手就调 `comfy_upscale`，如果等它跑到 HTTP 层才发现功能没开，报错会变成「连接失败」这种误导性的东西。
 
 ## 输出图怎么交回模型
 
@@ -435,7 +439,7 @@ But the LoRA toggle must be on in the input box controls.
 Per instructions: "LoRA 没开就不要给 comfy_run 传 lora". … I can't enable the toggle myself.
 ```
 
-三条事实叠在一起：① 它**看不到** `draw.lora` 是开还是关；② 系统提示和 `preset-draw` 人格都写着「LoRA 没开就别传」；③ `comfy_run` 里查文档的整块逻辑被 `if (args.lora)` 短路。于是「谨慎」直接变成「什么都不做」，而且静默。同一次会话里它还在思考中比较 `Illustrious / 光辉` 类 checkpoint —— 因为它同样看不到 `draw.unet` 是 `anima-base-v1.0`，只能靠世界知识猜，而系统提示里恰好点名了这两个例子。
+三条事实叠在一起：① 它**看不到** `draw.lora` 是开还是关；② 系统提示和 `preset-draw` 人格都写着「LoRA 没开就别传」；③ `comfy_run` 里查文档的整块逻辑被 `if (args.lora)` 短路。于是「谨慎」直接变成「什么都不做」，而且静默。同一次会话里它还在思考中比较 `Illustrious / 光辉` 类 checkpoint —— 因为它同样看不到控件里选的是 `anima-base-v1.0`，只能靠世界知识猜，而系统提示里恰好点名了这两个例子。
 
 修法分两半：
 
@@ -457,7 +461,7 @@ matchLoraForPrompt(prompt, loras, docs) → 在 prompt 里找别名
 - **`docAliases` 只看第一行非装饰行或第一个 Markdown 标题**。一路往下找短行会把 `幻想计划 露娜.txt` 里的 `Base outfit` / `Summer Skies` 当成角色名，于是 `summer outfit` 这种 prompt 会误命中角色 LoRA。纯 ASCII 多词短行还要求全小写或全大写才算名字。
 - **认出多个不替你猜**。`画个星野梦梦和月见琉璃` 会列两个候选。挑错角色比不挂 LoRA 更糟 —— 不挂至少用户能看出「这次没用 LoRA」，挑错则是静默出错。
 - **挑不中时必须把 `args.lora` 清成 `undefined`**。留着字符串 `"auto"` 会同时触发两个错误：拿 `"auto"` 去查一篇不存在的文档，以及在 `buildTxt2Img` 里生成一个 `lora_name="auto"` 的 `LoraLoader` 节点。这条是 `test/registration.test.mjs` 的 auto 用例抓出来的。
-- **`comfy_models` 开头报「当前绘图配置」**。系统提示的文本函数只拿得到 `{ scope }`（`@deepseek-ai/dsh-system-prompt` 的 `resolveContext` 不给 sessionId / agentPreset），没法按会话注入 `draw.unet`；所以「现在到底用哪个模型、LoRA 能不能挂、目录配了没」只能由工具返回来回答。同时把系统提示与人格里点名 checkpoint 的句子删掉 —— 那些名字只会诱导模型去比较它没选的东西。
+- **`comfy_models` 开头报「当前绘图配置」**。系统提示的文本函数只拿得到 `{ scope }`（`@deepseek-ai/dsh-system-prompt` 的 `resolveContext` 不给 sessionId / agentPreset），也没法按会话注入模型选择；所以「现在到底用哪个模型、LoRA 能不能挂、目录配了没」只能由工具返回来回答。k129 之后这句话按会话说：`exec.agent.session.id` 拿得到时，工具自己去读会话表，把「本会话选的 X」或「自动（会用 Y）」报出来（`describeDrawConfig` 的第三个参数）。同时把系统提示与人格里点名 checkpoint 的句子删掉 —— 那些名字只会诱导模型去比较它没选的东西。
 - **没传 `lora` 时结果里补一行交代**。之前这种情况完全静默：`loraDocNote` 保持空串，行都不出现。现在明说「这次没传 lora，没读文档」并指路 `lora:"auto"` —— 「什么都没发生」必须能被看出来。
 
 

@@ -663,6 +663,57 @@ test('composeDocSection：多套服装走 tags 模式，单段 tag / 纯散文�
   assert.ok(plain.keptChars <= 100)
 })
 
+test('composeDocSection：点名非第一套服装 → 挑对应那套，不再默认第一套（k122）', () => {
+  const doc = [
+    '▍① SCHOOL UNIFORM（校服）',
+    'school uniform, sailor collar, pleated skirt',
+    '▍② MAID（女仆装）',
+    'maid outfit, headdress, apron',
+  ].join('\n')
+  // 点名的女仆装是第二套：必须并女仆，绝不并第一套校服
+  const maid = composeDocSection(doc, { maxChars: 100000, prompt: '画一个穿女仆装的女孩' })
+  assert.equal(maid.mode, 'tags')
+  assert.match(maid.text, /maid outfit/)
+  assert.doesNotMatch(maid.text, /school uniform/)
+  assert.equal(maid.outfit, '女仆装')
+  assert.equal(maid.how, 'name')
+
+  // 同义词点名（只说「女仆」不说「女仆装」）也要命中女仆那套
+  const maidSyn = composeDocSection(doc, { maxChars: 100000, prompt: '画一个女仆' })
+  assert.match(maidSyn.text, /maid outfit/)
+  assert.doesNotMatch(maidSyn.text, /school uniform/)
+  assert.equal(maidSyn.how, 'synonym')
+})
+
+test('composeDocSection：点名文档里没有的服装 → how=none、只并锚点，不硬塞第一套（k122）', () => {
+  const doc = [
+    '▍角色本体',
+    'luna_anima_v1, silver hair, green eyes',
+    '▍① SCHOOL UNIFORM（校服）',
+    'school uniform, sailor collar, pleated skirt',
+  ].join('\n')
+  // 婚纱不在文档里：不能静默并第一套校服，只并角色本体锚点
+  const wedding = composeDocSection(doc, { maxChars: 100000, prompt: '画一个穿婚纱的女孩' })
+  assert.equal(wedding.mode, 'tags')
+  assert.equal(wedding.how, 'none')
+  assert.equal(wedding.outfit, '')
+  assert.match(wedding.text, /silver hair/)
+  assert.doesNotMatch(wedding.text, /school uniform/)
+
+  // 泳装也不在文档里，且不该被战斗服桶误命中
+  const battle = [
+    '▍① BATTLE（战斗服）',
+    'battle uniform, armor, sword',
+    '▍② CASUAL（常服）',
+    'casual clothes, t-shirt, jeans',
+  ].join('\n')
+  const swim = composeDocSection(battle, { maxChars: 100000, prompt: '画一个穿泳装的女孩' })
+  assert.equal(swim.how, 'none')
+  assert.equal(swim.outfit, '')
+  assert.doesNotMatch(swim.text, /battle uniform/)
+  assert.doesNotMatch(swim.text, /casual clothes/)
+})
+
 test('composeNegative：两段负面词合并去重，空的直接让位', () => {
   assert.equal(composeNegative('lowres, blurry', 'blurry, bad hands, BAD HANDS'), 'lowres, blurry, bad hands')
   // 用户自己填的负面词保持在前面
@@ -787,24 +838,43 @@ test('matchLoraForPrompt：认不出就不挂，认出多个就列候选', () =>
 })
 
 test('describeDrawConfig：把「模型 / LoRA 开关 / 文档目录」讲成模型能直接读的几句话', () => {
+  // k129 / k142：模型与本会话 LoRA 开关都从参数进来，不再读 draw.unet / draw.lora
+  const feats = { draw: {}, loraDocs: { dir: 'D:\\docs', maxChars: 4000 } }
   const fixed = describeDrawConfig(
-    { draw: { unet: 'anima-base-v1.0.safetensors', lora: true }, loraDocs: { dir: 'D:\\docs', maxChars: 4000 } },
+    feats,
     { diffusion_models: ['anima-base-v1.0.safetensors'], checkpoints: ['Illustrious-XL-v2.0.safetensors'], loras: ['a'] },
+    'anima-base-v1.0.safetensors',
+    true,
   ).join('\n')
   assert.match(fixed, /生图模型：anima-base-v1\.0\.safetensors/)
-  // 用户已经选定了模型，就必须说清「传 unet 也不会覆盖」—— 否则模型会以为能自己换
-  assert.match(fixed, /不会覆盖/)
+  assert.match(fixed, /本会话选的/)
   assert.match(fixed, /LoRA：允许挂/)
   assert.match(fixed, /字数上限 4000/)
 
   const auto = describeDrawConfig(
-    { draw: { unet: '', lora: false }, loraDocs: { dir: '', maxChars: 4000 } },
+    { draw: {}, loraDocs: { dir: '', maxChars: 4000 } },
     { diffusion_models: ['anima-base-v1.0.safetensors'], checkpoints: [], loras: [] },
+    '',
+    false,
   ).join('\n')
   assert.match(auto, /生图模型：自动/)
+  // 自动时也要把「会用哪个」说出来，模型才知道这次出图落在哪个文件上
+  assert.match(auto, /会用 anima-base-v1\.0\.safetensors/)
   assert.match(auto, /LoRA：已关/)
   assert.match(auto, /没配目录/)
 
+  // 新会话（不传第四参数）：LoRA 默认开（k142）
+  const defaultLora = describeDrawConfig({ draw: {}, loraDocs: { dir: '', maxChars: 4000 } }, {}).join('\n')
+  assert.match(defaultLora, /LoRA：允许挂/)
+
   // 一个模型都没有时要说清「先装模型」，别让模型去猜
-  assert.match(describeDrawConfig({ draw: { unet: '', lora: true }, loraDocs: { dir: '', maxChars: 4000 } }, {}).join('\n'), /先装模型/)
+  assert.match(describeDrawConfig({ draw: {}, loraDocs: { dir: '', maxChars: 4000 } }, {}, '', true).join('\n'), /先装模型/)
+  // profile 里残留的 draw.unet / draw.lora 都不该被当成全局默认读出来
+  const legacy = describeDrawConfig(
+    { draw: { unet: 'leftover.safetensors', lora: false }, loraDocs: { dir: '', maxChars: 4000 } },
+    { diffusion_models: ['anima-base-v1.0.safetensors'] },
+  ).join('\n')
+  assert.match(legacy, /生图模型：自动/)
+  assert.match(legacy, /LoRA：允许挂/, '残留的 draw.lora:false 不该被读成「已关」')
+  assert.doesNotMatch(legacy, /leftover\.safetensors/)
 })

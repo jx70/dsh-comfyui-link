@@ -15,6 +15,7 @@
  */
 import assert from 'node:assert/strict'
 import { createServer } from 'node:http'
+import { readFileSync } from 'node:fs'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -71,6 +72,19 @@ function startFakeComfy(overrides = {}) {
       res.end(JSON.stringify({
         CLIPLoader: { input: { required: { type: [['stable_diffusion', 'sdxl', 'sd3', 'flux'], {}] } } },
       }))
+      return
+    }
+    if (req.method === 'GET' && req.url.startsWith('/history/')) {
+      // edit 模式要复用原工作流：按 prompt_id 反查。overrides.history 是 { promptId: {prompt: 图} }
+      const pid = decodeURIComponent(req.url.slice('/history/'.length))
+      const entry = (overrides.history ?? {})[pid]
+      if (entry) {
+        res.writeHead(200, { 'content-type': 'application/json' })
+        res.end(JSON.stringify({ [pid]: entry }))
+      } else {
+        res.writeHead(200, { 'content-type': 'application/json' })
+        res.end(JSON.stringify({}))
+      }
       return
     }
     if (req.method === 'GET' && req.url === '/object_info') {
@@ -274,6 +288,222 @@ test('只读路由挂上 /api/comfyui/draw-models，给对话栏的生图模型�
   assert.equal(typeof body.error, 'string')
   assert.ok(body.error.length > 0)
   assert.deepEqual(body.folders, {})
+})
+
+/**
+ * 把 DSH_HOME 挪到临时目录再跑 fn —— draw-scope 路由会真写盘，
+ * 不能让它碰本机真实的那份偏好文件。跑完（无论成败）恢复原值。
+ */
+async function withTemporaryHome(fn) {
+  const home = await mkdtemp(join(tmpdir(), 'comfyui-draw-scope-home-'))
+  const before = process.env.DSH_HOME
+  process.env.DSH_HOME = home
+  try {
+    return await fn(home)
+  } finally {
+    if (before === undefined) delete process.env.DSH_HOME
+    else process.env.DSH_HOME = before
+    await rm(home, { recursive: true, force: true })
+  }
+}
+
+/** 从 routes 里捞出 draw-scope 路由，并包好 get / post 两个便捷调用 */
+function drawScopeRoute(routes) {
+  const route = routes.find((r) => r.path === '/api/comfyui/draw-scope')
+  assert.ok(route, '会话生图偏好路由没注册')
+  const get = async (sessionId) => {
+    const query = sessionId === undefined ? '' : `?sessionId=${encodeURIComponent(sessionId)}`
+    const response = await route.fetch(new Request(`http://localhost/api/comfyui/draw-scope${query}`))
+    return { status: response.status, body: await response.json() }
+  }
+  const post = async (payload) => {
+    const response = await route.fetch(new Request('http://localhost/api/comfyui/draw-scope', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: typeof payload === 'string' ? payload : JSON.stringify(payload),
+    }))
+    return { status: response.status, body: await response.json() }
+  }
+  return { route, get, post }
+}
+
+test('/api/comfyui/draw-scope：每个会话各存一份生图偏好，互不影响（k129 / k142）', async () => {
+  await withTemporaryHome(async (home) => {
+    const { routes } = boot({ baseUrl: 'http://127.0.0.1:1', timeoutMs: 2000, draw: { unet: 'global.safetensors' } })
+    const { route, get, post } = drawScopeRoute(routes)
+    assert.deepEqual(route.methods, ['GET', 'POST'])
+    assert.equal(route.requestBody, 'buffered')
+
+    // 没带 sessionId / 带了非法 id：400 说清楚，不写盘
+    for (const query of ['', '?sessionId=', '?sessionId=..%2Fescape', '?sessionId=' + 'x'.repeat(80)]) {
+      const response = await route.fetch(new Request(`http://localhost/api/comfyui/draw-scope${query}`))
+      assert.equal(response.status, 400, `${query} 应该被挡`)
+      const body = await response.json()
+      assert.equal(body.ok, false)
+      assert.ok(body.reason.length > 0)
+    }
+    // POST 也挡：缺 id、非 JSON、id 非法、lora 不是 boolean、什么都没给
+    assert.equal((await post({ unet: 'a.safetensors' })).status, 400)
+    assert.equal((await post('{not json')).status, 400)
+    assert.equal((await post({ sessionId: '../x', unet: 'a.safetensors' })).status, 400)
+    assert.equal((await post({ sessionId: 'sess-a', lora: 'true' })).status, 400)
+    assert.equal((await post({ sessionId: 'sess-a', lora: 1 })).status, 400)
+    assert.equal((await post({ sessionId: 'sess-a' })).status, 400)
+
+    // 没选过的会话读回来是「自动 + LoRA 开」，不是报错（k142：新会话默认开）
+    assert.deepEqual(await get('sess-a'), { status: 200, body: { ok: true, unet: '', lora: true } })
+
+    // 会话 A 选一个 → 读得回来
+    assert.deepEqual(await post({ sessionId: 'sess-a', unet: 'a-only.safetensors' }), {
+      status: 200,
+      body: { ok: true, unet: 'a-only.safetensors', lora: true },
+    })
+    assert.deepEqual((await get('sess-a')).body, { ok: true, unet: 'a-only.safetensors', lora: true })
+
+    // 会话 B 不受 A 影响（默认还是自动 + 开）
+    assert.deepEqual((await get('sess-b')).body, { ok: true, unet: '', lora: true })
+    // B 自己换一个，也不回头改 A
+    await post({ sessionId: 'sess-b', unet: 'b-only.safetensors' })
+    assert.deepEqual((await get('sess-a')).body, { ok: true, unet: 'a-only.safetensors', lora: true })
+    assert.deepEqual((await get('sess-b')).body, { ok: true, unet: 'b-only.safetensors', lora: true })
+
+    // 空串 = 清除本会话的模型选择，回到自动；A 仍不受影响
+    assert.deepEqual((await post({ sessionId: 'sess-b', unet: '' })).body, { ok: true, unet: '', lora: true })
+    assert.deepEqual((await get('sess-b')).body, { ok: true, unet: '', lora: true })
+    assert.deepEqual((await get('sess-a')).body, { ok: true, unet: 'a-only.safetensors', lora: true })
+
+    // 落盘了：重启（新起一个 store / 新 boot）后 A 的选择还在
+    const again = drawScopeRoute(boot({ baseUrl: 'http://127.0.0.1:1', timeoutMs: 2000, draw: { unet: 'global.safetensors' } }).routes)
+    assert.deepEqual((await again.get('sess-a')).body, { ok: true, unet: 'a-only.safetensors', lora: true })
+    // 路由从头到尾没碰全局默认：文件里只有会话覆盖，没有全局那一项
+    const onDisk = JSON.parse(readFileSync(join(home, 'comfyui-link', 'draw-scope.json'), 'utf8'))
+    assert.deepEqual(Object.keys(onDisk.sessions), ['sess-a'])
+    assert.equal(onDisk.version, 1)
+    assert.equal('lora' in onDisk, false, '不该有全局 lora')
+    assert.equal('unet' in onDisk, false, '不该有全局 unet')
+  })
+})
+
+test('/api/comfyui/draw-scope：LoRA 开关按会话隔离（k142）', async () => {
+  await withTemporaryHome(async (home) => {
+    const { routes } = boot({ baseUrl: 'http://127.0.0.1:1', timeoutMs: 2000 })
+    const { get, post } = drawScopeRoute(routes)
+
+    // 新会话默认开
+    assert.deepEqual((await get('sess-a')).body, { ok: true, unet: '', lora: true })
+    assert.deepEqual((await get('sess-b')).body, { ok: true, unet: '', lora: true })
+
+    // A 关掉 —— B 必须还是开
+    assert.deepEqual((await post({ sessionId: 'sess-a', lora: false })).body, { ok: true, unet: '', lora: false })
+    assert.equal((await get('sess-a')).body.lora, false)
+    assert.equal((await get('sess-b')).body.lora, true, 'A 关 LoRA 不该影响 B')
+
+    // B 关掉再打开 —— A 一直是关
+    await post({ sessionId: 'sess-b', lora: false })
+    assert.equal((await get('sess-a')).body.lora, false)
+    await post({ sessionId: 'sess-b', lora: true })
+    assert.equal((await get('sess-b')).body.lora, true)
+    assert.equal((await get('sess-a')).body.lora, false, 'B 打开 LoRA 不该把 A 也打开')
+
+    // 切回 A：还是关
+    assert.deepEqual((await get('sess-a')).body, { ok: true, unet: '', lora: false })
+
+    // 关着 LoRA 的会话要真的落盘（不能被「默认态」规则吞掉）；
+    // 而重新打开后回到默认态的会话，条目会被清掉 —— 这正是「新会话默认开」的存储语义。
+    const onDisk = JSON.parse(readFileSync(join(home, 'comfyui-link', 'draw-scope.json'), 'utf8'))
+    assert.equal(onDisk.sessions['sess-a'].lora, false)
+    assert.equal(onDisk.sessions['sess-b'], undefined, 'B 重新打开后回到默认态，条目应被清掉')
+    assert.equal('lora' in onDisk, false, '不该把 LoRA 开关写进全局')
+
+    // 重启后仍然按会话：A 关、B 开
+    const again = drawScopeRoute(boot({ baseUrl: 'http://127.0.0.1:1', timeoutMs: 2000 }).routes)
+    assert.equal((await again.get('sess-a')).body.lora, false)
+    assert.equal((await again.get('sess-b')).body.lora, true)
+    // 从没出现过的会话仍是默认开 —— 不从别的会话继承「关」
+    assert.equal((await again.get('sess-c')).body.lora, true)
+  })
+})
+
+test('profile 里残留的 draw.lora 不再被读：LoRA 闸门只看本会话（k142）', async () => {
+  await withTemporaryHome(async () => {
+    // 旧版本可能把 lora:false 写进过全局配置；现在它必须完全失效
+    const { routes } = boot({ baseUrl: 'http://127.0.0.1:1', timeoutMs: 2000, draw: { lora: false } })
+    const { get, post } = drawScopeRoute(routes)
+    assert.equal((await get('sess-a')).body.lora, true, '全局残留的 draw.lora 不该影响新会话')
+
+    // 在会话 A 关掉之后，全局残留仍然不影响 B
+    await post({ sessionId: 'sess-a', lora: false })
+    assert.equal((await get('sess-b')).body.lora, true)
+  })
+})
+
+test('comfy_run 按「本会话选的 > unet 参数 > 文件夹第一个」挑模型，没有全局默认（k129）', async () => {
+  const home = await mkdtemp(join(tmpdir(), 'comfyui-draw-scope-run-'))
+  const before = process.env.DSH_HOME
+  process.env.DSH_HOME = home
+  const server = await startFakeComfy({
+    diffusion_models: ['a-sdxl.safetensors', 'b-sdxl.safetensors'],
+  })
+  try {
+    // 即便 profile 里还残留旧的 draw.unet，也不该再被当成全局默认
+    const config = {
+      baseUrl: server.baseUrl,
+      timeoutMs: 2000,
+      draw: { unet: 'a-sdxl.safetensors', lora: false },
+    }
+    const { tools, routes } = boot(config)
+    const scopeRoute = routes.find((r) => r.path === '/api/comfyui/draw-scope')
+    // 会话 A 选 b
+    const saved = await scopeRoute.fetch(new Request('http://localhost/api/comfyui/draw-scope', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ sessionId: 'sess-a', unet: 'b-sdxl.safetensors' }),
+    }))
+    assert.equal(saved.status, 200)
+
+    /** 造一个带会话 id 的 exec —— 真实宿主里 exec.agent.session.id 就是它 */
+    const withSession = (id) => {
+      const exec = createExec()
+      exec.agent.session.id = id
+      return exec
+    }
+    const submittedModel = (n) => {
+      const graph = JSON.parse(server.promptIds[n])
+      const loader = Object.values(graph.prompt).find((node) => node.class_type === 'UNETLoader')
+      return loader ? loader.inputs.unet_name : undefined
+    }
+
+    // 会话 A：用自己选的那个
+    await tools.get('comfy_run').execute({ mode: 'template', prompt: 'a cat' }, withSession('sess-a'))
+    assert.equal(submittedModel(0), 'b-sdxl.safetensors')
+    // 会话 B（没选过）：不再跟旧的 draw.unet，落到文件夹第一个
+    await tools.get('comfy_run').execute({ mode: 'template', prompt: 'a cat' }, withSession('sess-b'))
+    assert.equal(submittedModel(1), 'a-sdxl.safetensors')
+    // 拿不到会话 id（CLI / 极简 ctx）：同样落到文件夹第一个，不报错
+    await tools.get('comfy_run').execute({ mode: 'template', prompt: 'a cat' }, createExec())
+    assert.equal(submittedModel(2), 'a-sdxl.safetensors')
+
+    // 本会话没选时，工具参数才是第一顺位
+    await tools.get('comfy_run').execute({ mode: 'template', prompt: 'a cat', unet: 'b-sdxl.safetensors' }, withSession('sess-b'))
+    assert.equal(submittedModel(3), 'b-sdxl.safetensors')
+    // 会话 A 自己选过，工具参数压不过它
+    await tools.get('comfy_run').execute({ mode: 'template', prompt: 'a cat', unet: 'a-sdxl.safetensors' }, withSession('sess-a'))
+    assert.equal(submittedModel(4), 'b-sdxl.safetensors')
+
+    // 清掉本会话的选择后又回到自动
+    await scopeRoute.fetch(new Request('http://localhost/api/comfyui/draw-scope', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ sessionId: 'sess-a', unet: '' }),
+    }))
+    await tools.get('comfy_run').execute({ mode: 'template', prompt: 'a cat' }, withSession('sess-a'))
+    assert.equal(submittedModel(5), 'a-sdxl.safetensors')
+  } finally {
+    await server.close()
+    if (before === undefined) delete process.env.DSH_HOME
+    else process.env.DSH_HOME = before
+    await rm(home, { recursive: true, force: true })
+  }
 })
 
 test('只读路由挂上 /api/comfyui/lora-docs，给设置页报「识别到几篇」', async () => {
@@ -534,8 +764,9 @@ test('comfy_models：开头报「当前绘图配置」，LoRA 附角色别名，
     const result = await tools.get('comfy_models').execute({}, createExec())
     // 模型看不到对话栏选了什么，只能靠这一行知道「到底在用哪个模型」
     assert.match(result.text, /当前绘图配置/)
-    assert.match(result.text, /生图模型：anima-base-v1\.0\.safetensors/)
-    assert.match(result.text, /不会覆盖/)
+    // k129：没有全局默认了 —— 这个会话没选过就是「自动」，但要把会用哪个模型说出来
+    assert.match(result.text, /生图模型：自动（会用 anima-base-v1\.0\.safetensors/)
+    assert.match(result.text, /本会话还没选过/)
     assert.match(result.text, /LoRA：允许挂/)
     // LoRA 后面要跟角色别名，否则模型没法把「星野梦梦」和 yume-anima 联系起来
     assert.match(result.text, /yume-anima\.safetensors[^\n]*星野梦梦/)
@@ -776,7 +1007,7 @@ test('没有 connection 服务时安静跳过路由，不影响工具注册', ()
   assert.equal(fake.tools.size, 16)
 })
 
-test('默认配置下三个功能开关全关，调用会被拦并提示去设置页 / 对话栏开', async () => {
+test('默认配置下 img2img / upscale 两关会被拦；LoRA 默认开（k142）', async () => {
   // baseUrl 指到必然没人听的端口：这些校验必须发生在联网之前，
   // 否则开着 ComfyUI 的机器上测试会假通过，CI 上才炸。
   const { tools } = boot({ baseUrl: 'http://127.0.0.1:1', timeoutMs: 2000 })
@@ -787,27 +1018,47 @@ test('默认配置下三个功能开关全关，调用会被拦并提示去设�
     /没开启|开启/,
   )
   await assert.rejects(
-    () => tools.get('comfy_run').execute({ mode: 'template', prompt: 'x', lora: 'a.safetensors' }, exec),
-    /没开启|开启/,
-  )
-  await assert.rejects(
     () => tools.get('comfy_upscale').execute({ image_prompt_id: 'p1', width: 1024, height: 1024 }, exec),
     /没开启|开启/,
   )
+  // LoRA 默认是开的：传了 lora 不会再被「没开启」拦下，会走到网络那一步失败
+  await tools.get('comfy_run').execute({ mode: 'template', prompt: 'x', lora: 'a.safetensors' }, exec).then(
+    () => {},
+    (error) => assert.doesNotMatch(String(error?.message ?? error), /没开启/),
+  )
 })
 
-test('LoRA 闸指向对话栏（不是设置页），文案说清去哪儿打开', async () => {
-  const { tools } = boot({ baseUrl: 'http://127.0.0.1:1', timeoutMs: 2000 })
-  await assert.rejects(
-    () => tools.get('comfy_run').execute({ mode: 'template', prompt: 'x', lora: 'a.safetensors' }, createExec()),
-    (error) => {
-      const message = String(error?.message ?? error)
-      assert.match(message, /LoRA/)
-      assert.match(message, /输入框左侧/)
-      assert.doesNotMatch(message, /设置页/)
-      return true
-    },
-  )
+test('LoRA 按会话关掉后闸门生效，文案指向对话栏（不是设置页）', async () => {
+  await withTemporaryHome(async () => {
+    const { tools, routes } = boot({ baseUrl: 'http://127.0.0.1:1', timeoutMs: 2000 })
+    const { post } = drawScopeRoute(routes)
+    // 建一个带会话 id 的 exec；默认（没记录）是开 —— 不该被拦
+    const exec = createExec()
+    exec.agent.session.id = 'sess-lora-off'
+    await tools.get('comfy_run').execute({ mode: 'template', prompt: 'x', lora: 'a.safetensors' }, exec).then(
+      () => {},
+      (error) => assert.doesNotMatch(String(error?.message ?? error), /没开启/, '默认开时不该被闸门拦下'),
+    )
+    // 把这个会话的 LoRA 关掉 —— 闸门必须拦下
+    await post({ sessionId: 'sess-lora-off', lora: false })
+    await assert.rejects(
+      () => tools.get('comfy_run').execute({ mode: 'template', prompt: 'x', lora: 'a.safetensors' }, exec),
+      (error) => {
+        const message = String(error?.message ?? error)
+        assert.match(message, /LoRA/)
+        assert.match(message, /输入框左侧/)
+        assert.doesNotMatch(message, /设置页/)
+        return true
+      },
+    )
+    // 别的会话仍是开 —— 不受影响
+    const other = createExec()
+    other.agent.session.id = 'sess-other'
+    await tools.get('comfy_run').execute({ mode: 'template', prompt: 'x', lora: 'a.safetensors' }, other).then(
+      () => {},
+      (error) => assert.doesNotMatch(String(error?.message ?? error), /没开启/, '别的会话不该被连坐'),
+    )
+  })
 })
 
 test('开关打开后不再被「没开启」拦下（会在网络那一步才失败）', async () => {
@@ -817,7 +1068,6 @@ test('开关打开后不再被「没开启」拦下（会在网络那一步才�
     timeoutMs: 2000,
     img2img: { enabled: true },
     upscale: { enabled: true },
-    draw: { unet: '', lora: true },
   })
   const exec = createExec()
 
@@ -871,7 +1121,7 @@ test('参数校验排在联网之前：ComfyUI 没跑也不影响报错内容', 
   const dead = { baseUrl: 'http://127.0.0.1:1', timeoutMs: 2000 }
   const cases = [
     { config: dead, tool: 'comfy_run', args: { mode: 'img2img', prompt: 'x', image_prompt_id: 'p1' }, want: /没开启/ },
-    { config: dead, tool: 'comfy_run', args: { mode: 'template', prompt: 'x', lora: 'a.safetensors' }, want: /没开启/ },
+    // LoRA 默认是会话级开，不再算「没开启」的全局开关
     { config: dead, tool: 'comfy_upscale', args: { image_prompt_id: 'p1', width: 1024, height: 1024 }, want: /没开启/ },
     { config: { ...dead, img2img: { enabled: true } }, tool: 'comfy_run', args: { mode: 'img2img', prompt: 'x' }, want: /image_prompt_id/ },
     { config: dead, tool: 'comfy_run', args: { mode: 'template' }, want: /必须给 prompt/ },
@@ -923,7 +1173,176 @@ test('comfy_run 的 mode 是唯一必填项，其余都可选', () => {
   const { tools } = boot()
   const params = tools.get('comfy_run').parameters
   assert.deepEqual(params.required, ['mode'])
-  assert.deepEqual(params.properties.mode.enum, ['template', 'img2img', 'graph'])
+  assert.deepEqual(params.properties.mode.enum, ['template', 'img2img', 'graph', 'edit'])
+})
+
+test('comfy_run mode="edit"：复用原工作流、只改提示词重新生图（无蒙版节点）', async () => {
+  // 造一张「原图」的文生图工作流（整合包 7 节点），塞进假 /history 里
+  const ORIGINAL = {
+    1: { class_type: 'CheckpointLoaderSimple', inputs: { ckpt_name: 'ckpt.safetensors' } },
+    2: { class_type: 'CLIPTextEncode', inputs: { text: 'a cat', clip: ['1', 1] } },
+    3: { class_type: 'CLIPTextEncode', inputs: { text: 'blurry', clip: ['1', 1] } },
+    4: { class_type: 'EmptyLatentImage', inputs: { width: 512, height: 512, batch_size: 1 } },
+    5: { class_type: 'KSampler', inputs: { seed: 42, steps: 20, cfg: 7, sampler_name: 'euler', scheduler: 'normal', denoise: 1, model: ['1', 0], positive: ['2', 0], negative: ['3', 0], latent_image: ['4', 0] } },
+    6: { class_type: 'VAEDecode', inputs: { samples: ['5', 0], vae: ['1', 2] } },
+    7: { class_type: 'SaveImage', inputs: { images: ['6', 0], filename_prefix: 'orig' } },
+  }
+  const server = await startFakeComfy({ history: { 'p-orig': { prompt: ORIGINAL } } })
+  try {
+    const { tools } = boot({ baseUrl: server.baseUrl, timeoutMs: 2000 })
+    const result = await tools.get('comfy_run').execute(
+      { mode: 'edit', image_prompt_id: 'p-orig', prompt: 'a dog', negative: 'clean' },
+      createExec(),
+    )
+    // 摘要交代「复用原工作流 · 只改提示词 · 未用蒙版」
+    assert.match(result.text, /复用原工作流/)
+    assert.match(result.text, /只改提示词/)
+    assert.match(result.text, /未用蒙版/)
+
+    const submitted = JSON.parse(server.promptIds[0])
+    const g = submitted.prompt
+    // 1. 原结构保留：7 个节点，无 inpaint/mask 类节点
+    assert.equal(Object.keys(g).length, 7)
+    const classTypes = Object.values(g).map((n) => n.class_type)
+    for (const banned of ['VAEEncodeForInpaint', 'InpaintModelConditioning', 'SetLatentNoiseMask', 'LoadImage', 'VAEEncode']) {
+      assert.ok(!classTypes.includes(banned), `不该出现蒙版/重绘节点 ${banned}`)
+    }
+    // 2. 提示词已更新
+    assert.equal(g['2'].inputs.text, 'a dog')
+    assert.equal(g['3'].inputs.text, 'clean')
+    // 3. 采样参数、模型、连线原样保留（seed/尺寸没被重设）
+    assert.equal(g['5'].inputs.seed, 42)
+    assert.equal(g['4'].inputs.width, 512)
+    assert.deepEqual(g['5'].inputs.model, ['1', 0])
+    assert.deepEqual(g['5'].inputs.positive, ['2', 0])
+    assert.deepEqual(g['5'].inputs.negative, ['3', 0])
+  } finally {
+    await server.close()
+  }
+})
+
+test('comfy_run mode="edit"：原工作流挂了 LoRA 时，提示词文档必须并进提示词（k120）', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'comfyui-edit-doc-'))
+  const ORIGINAL = {
+    1: { class_type: 'CheckpointLoaderSimple', inputs: { ckpt_name: 'ckpt.safetensors' } },
+    2: { class_type: 'LoraLoader', inputs: { lora_name: 'luna_anima_v1.safetensors', model: ['1', 0], clip: ['1', 1] } },
+    3: { class_type: 'CLIPTextEncode', inputs: { text: 'a cat', clip: ['2', 1] } },
+    4: { class_type: 'CLIPTextEncode', inputs: { text: 'blurry', clip: ['2', 1] } },
+    5: { class_type: 'KSampler', inputs: { seed: 42, steps: 20, cfg: 7, sampler_name: 'euler', scheduler: 'normal', denoise: 1, model: ['2', 0], positive: ['3', 0], negative: ['4', 0], latent_image: ['6', 0] } },
+    6: { class_type: 'EmptyLatentImage', inputs: { width: 512, height: 512, batch_size: 1 } },
+    7: { class_type: 'VAEDecode', inputs: { samples: ['5', 0], vae: ['1', 2] } },
+    8: { class_type: 'SaveImage', inputs: { images: ['7', 0], filename_prefix: 'orig' } },
+  }
+  const server = await startFakeComfy({ history: { 'p-orig': { prompt: ORIGINAL } } })
+  try {
+    await writeFile(join(root, 'luna_anima_v1.txt'), [
+      '这套是 Luna Anima v1 训的。',
+      '',
+      '## 提示词',
+      'masterpiece, best quality, silver long hair, green eyes',
+      '',
+      '负面：',
+      'worst quality, bad anatomy, extra fingers',
+    ].join('\n'))
+    const { tools } = boot({
+      baseUrl: server.baseUrl,
+      timeoutMs: 2000,
+      loraDocs: { dir: root, maxChars: 500 },
+    })
+    const result = await tools.get('comfy_run').execute(
+      { mode: 'edit', image_prompt_id: 'p-orig', prompt: 'a dog' },
+      createExec(),
+    )
+    assert.match(result.text, /luna_anima_v1\.txt/)
+    assert.match(result.text, /已并入 prompt/)
+    assert.match(result.text, /负面 \d+ 字并进了 negative prompt/)
+
+    const submitted = JSON.parse(server.promptIds[0])
+    assert.match(submitted.prompt['3'].inputs.text, /silver long hair/)
+    assert.match(submitted.prompt['4'].inputs.text, /worst quality, bad anatomy, extra fingers/)
+    assert.equal(submitted.prompt['5'].inputs.seed, 42)
+  } finally {
+    await rm(root, { recursive: true, force: true })
+    await server.close()
+  }
+})
+
+test('comfy_run mode="edit"：lora_doc:"off" 跳过文档并说明', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'comfyui-edit-off-'))
+  const ORIGINAL = {
+    1: { class_type: 'CheckpointLoaderSimple', inputs: { ckpt_name: 'ckpt.safetensors' } },
+    2: { class_type: 'LoraLoader', inputs: { lora_name: 'luna_anima_v1.safetensors', model: ['1', 0], clip: ['1', 1] } },
+    3: { class_type: 'CLIPTextEncode', inputs: { text: 'a cat', clip: ['2', 1] } },
+    4: { class_type: 'KSampler', inputs: { seed: 42, steps: 20, cfg: 7, sampler_name: 'euler', scheduler: 'normal', denoise: 1, model: ['2', 0], positive: ['3', 0], negative: ['3', 0], latent_image: ['5', 0] } },
+    5: { class_type: 'EmptyLatentImage', inputs: { width: 512, height: 512, batch_size: 1 } },
+    6: { class_type: 'VAEDecode', inputs: { samples: ['4', 0], vae: ['1', 2] } },
+    7: { class_type: 'SaveImage', inputs: { images: ['6', 0], filename_prefix: 'orig' } },
+  }
+  const server = await startFakeComfy({ history: { 'p-orig': { prompt: ORIGINAL } } })
+  try {
+    await writeFile(join(root, 'luna_anima_v1.txt'), '## 提示词\nsilver long hair, green eyes')
+    const { tools } = boot({
+      baseUrl: server.baseUrl,
+      timeoutMs: 2000,
+      loraDocs: { dir: root, maxChars: 500 },
+    })
+    const result = await tools.get('comfy_run').execute(
+      { mode: 'edit', image_prompt_id: 'p-orig', prompt: 'a dog', lora_doc: 'off' },
+      createExec(),
+    )
+    assert.match(result.text, /lora_doc:"off"/)
+    assert.match(result.text, /跳过了文档/)
+    const submitted = JSON.parse(server.promptIds[0])
+    assert.equal(submitted.prompt['3'].inputs.text, 'a dog')
+  } finally {
+    await rm(root, { recursive: true, force: true })
+    await server.close()
+  }
+})
+
+test('comfy_run：graph 模式挂了 LoRA 但没有文档时，结果里说清没查文档', async () => {
+  const server = await startFakeComfy()
+  try {
+    const { tools } = boot({ baseUrl: server.baseUrl, timeoutMs: 2000, loraDocs: { dir: '', maxChars: 500 } })
+    const graph = {
+      1: { class_type: 'CheckpointLoaderSimple', inputs: { ckpt_name: 'ckpt.safetensors' } },
+      2: { class_type: 'LoraLoader', inputs: { lora_name: 'luna_anima_v1.safetensors', model: ['1', 0], clip: ['1', 1] } },
+      3: { class_type: 'CLIPTextEncode', inputs: { text: 'a girl', clip: ['2', 1] } },
+    }
+    const result = await tools.get('comfy_run').execute({ mode: 'graph', graph }, createExec())
+    assert.match(result.text, /没配「LoRA 提示词」目录/)
+    assert.match(result.text, /没查文档/)
+  } finally {
+    await server.close()
+  }
+})
+
+test('comfy_run mode="edit"：缺 prompt / image_prompt_id 在联网前就被拦', async () => {
+  // baseUrl 指向死端口：参数校验若排在联网后会被 ECONNREFUSED 盖掉
+  const { tools } = boot({ baseUrl: 'http://127.0.0.1:1', timeoutMs: 2000 })
+  const run = tools.get('comfy_run')
+  await assert.rejects(() => run.execute({ mode: 'edit' }, createExec()), /必须给 prompt/)
+  await assert.rejects(() => run.execute({ mode: 'edit', prompt: 'x' }, createExec()), /image_prompt_id/)
+})
+
+test('comfy_run mode="edit"：原工作流里没有可改的提示词节点 → 报错不瞎提交', async () => {
+  const NO_PROMPT = {
+    1: { class_type: 'CheckpointLoaderSimple', inputs: { ckpt_name: 'ckpt.safetensors' } },
+    4: { class_type: 'EmptyLatentImage', inputs: { width: 512, height: 512, batch_size: 1 } },
+    5: { class_type: 'KSampler', inputs: { seed: 1, model: ['1', 0], positive: ['1', 0], negative: ['1', 0], latent_image: ['4', 0] } },
+    7: { class_type: 'SaveImage', inputs: { images: ['5', 0], filename_prefix: 'orig' } },
+  }
+  const server = await startFakeComfy({ history: { 'p-x': { prompt: NO_PROMPT } } })
+  try {
+    const { tools } = boot({ baseUrl: server.baseUrl, timeoutMs: 2000 })
+    await assert.rejects(
+      () => tools.get('comfy_run').execute({ mode: 'edit', image_prompt_id: 'p-x', prompt: 'a dog' }, createExec()),
+      /没有可改的提示词节点/,
+    )
+    assert.equal(server.promptIds.length, 0, '不该提交')
+  } finally {
+    await server.close()
+  }
 })
 
 test('comfy_run：三件套按模型系列自动搭配 CLIPLoader.type，并把搭配提醒写进结果', async () => {

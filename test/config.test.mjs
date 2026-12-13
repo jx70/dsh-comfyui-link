@@ -3,7 +3,7 @@
  * ============================================================================
  * 前半段钉住 Config（设置页表单就是照它渲染的）：
  *   · 六个 volatile 段（review / img2img / upscale / draw / output / loraDocs）都在，默认值对
- *   · 旧的 lora 段已经删掉（LoRA 开关搬到对话栏了）
+ *   · 旧的 lora 段与 draw.lora / draw.unet 都已删掉（LoRA 开关与生图模型都按会话存，不再进配置）
  *   · review.maxAttempts 的 1–5 边界
  * 后半段钉住「去本地化」这件事本身：
  *   · 包里任何文件都不许再出现 @local/ 这种本机路径式包名
@@ -47,7 +47,7 @@ function sourceFiles(dir = ROOT, out = []) {
 
 /* ── Config schema ─────────────────────────────────────────────────────── */
 
-test('Config 给全套默认值：指向本机 8188，三个开关全关、绘图默认直连第一个模型且不挂 LoRA', () => {
+test('Config 给全套默认值：指向本机 8188，三个开关全关、绘图不存模型与 LoRA 开关（都按会话）', () => {
   const value = Config({})
   assert.equal(value.baseUrl, 'http://127.0.0.1:8188')
   assert.deepEqual(unwrap(value.review), {
@@ -58,7 +58,8 @@ test('Config 给全套默认值：指向本机 8188，三个开关全关、绘�
   })
   assert.deepEqual(unwrap(value.img2img), { enabled: false })
   assert.deepEqual(unwrap(value.upscale), { enabled: false })
-  assert.deepEqual(unwrap(value.draw), { unet: '', lora: false, clipType: '', clip: '', vae: '' })
+  // draw 段只剩三件套的配套项；生图模型与 LoRA 开关都不在配置里（按会话存，新会话模型自动 / LoRA 开）
+  assert.deepEqual(unwrap(value.draw), { clipType: '', clip: '', vae: '' })
   // 输出目录默认空：图就留在 ComfyUI 自己的 output 里，不额外复制
   assert.deepEqual(unwrap(value.output), { dir: '' })
   // LoRA 提示词目录默认空：一个文档都不读（不选路径就完全不参考提示词）
@@ -77,13 +78,13 @@ test('六个功能段都是 volatile（改完即时生效）', () => {
   assert.equal(typeof value.baseUrl, 'string')
 })
 
-test('Config 接受自定义 baseUrl、设置页三个开关与绘图选项', () => {
+test('Config 接受自定义 baseUrl、设置页三个开关与绘图配套项', () => {
   const value = Config({
     baseUrl: 'http://192.168.1.9:8188',
     review: { enabled: true, provider: 'p', model: 'm', maxAttempts: 3 },
     img2img: { enabled: true },
     upscale: { enabled: true },
-    draw: { unet: 'some-model.safetensors', lora: true },
+    draw: { clipType: 'stable_diffusion', clip: 'clip_l.safetensors', vae: 'vae.safetensors' },
     output: { dir: '/srv/pics' },
     loraDocs: { dir: '/srv/lora-docs', maxChars: 6000 },
   })
@@ -92,16 +93,18 @@ test('Config 接受自定义 baseUrl、设置页三个开关与绘图选项', ()
   assert.equal(review.maxAttempts, 3)
   assert.equal(unwrap(value.img2img).enabled, true)
   assert.equal(unwrap(value.upscale).enabled, true)
-  assert.deepEqual(unwrap(value.draw), { unet: 'some-model.safetensors', lora: true, clipType: '', clip: '', vae: '' })
+  assert.deepEqual(unwrap(value.draw), { clipType: 'stable_diffusion', clip: 'clip_l.safetensors', vae: 'vae.safetensors' })
   assert.deepEqual(unwrap(value.output), { dir: '/srv/pics' })
   assert.deepEqual(unwrap(value.loraDocs), { dir: '/srv/lora-docs', maxChars: 6000 })
 })
 
-test('profile 里残留的旧 lora 段被原样透传但不参与功能（schema 不再声明它）', () => {
+test('profile 里残留的旧 lora / draw.lora 段被原样透传但不参与功能（schema 不再声明它们）', () => {
   // schemastery 对未知键是透传而不是丢弃，所以这里断言的是「插件不再读它」：
-  // draw 段仍是默认值，说明旧的 lora.enabled 不会偷偷把 LoRA 打开。
-  const value = Config({ lora: { enabled: true } })
-  assert.deepEqual(unwrap(value.draw), { unet: '', lora: false, clipType: '', clip: '', vae: '' })
+  // draw 段仍是默认值，说明旧的 lora.enabled / draw.lora 不会偷偷把 LoRA 打开或关掉。
+  const value = Config({ lora: { enabled: true }, draw: { lora: false } })
+  assert.deepEqual(unwrap(value.draw), { lora: false, clipType: '', clip: '', vae: '' },
+    'draw.lora 作为未知键被透传，但它不再是 schema 声明的字段')
+  assert.equal(unwrap(value.draw).lora, false, '透传值仍在对象上，但功能层不读它')
 })
 
 test('Config 拒绝越界的 review.maxAttempts（1–5）', () => {
@@ -315,6 +318,144 @@ test('生图模型下拉同时列 checkpoints 里的整合包，不再只认 dif
   // 宿主那条路由必须把 checkpoints 一起发出来
   const index = read('index.js')
   assert.match(index, /checkpoints: index\.checkpoints \?\? \[\]/)
+})
+
+test('绘图控件：LoRA 开关与生图模型下拉走乐观写入，不再等后端往返（k134）', () => {
+  const client = read('client.js')
+  // 乐观写入器必须在，且 DrawBar 用的是它而不是直接 form.mutate
+  assert.match(client, /function createDrawWriter\(/, '缺少乐观写入器')
+  assert.match(client, /writer\.current = createDrawWriter\(/, 'DrawBar 没接乐观写入器')
+  // 旧的「裸 mutate + 吞错误」写法必须消失
+  assert.doesNotMatch(client, /form\.mutate\(\[\{ op: 'set', path: \['draw', key\], value: v \}\]\)\.catch\(\(\) => \{\}\)/)
+  // 即时真值来自 writer 视图，不再直接读快照里的 draw.lora / draw.unet 去渲染
+  assert.match(client, /const local = writer\.current\.view\(\)/)
+  assert.match(client, /const unet = local\.unet/)
+  assert.match(client, /const lora = local\.lora/)
+  // 连点取反基于当前 UI 值，不基于旧快照
+  assert.match(client, /onClick: \(\) => \{ if \(!disabled\) setDraw\('lora', !lora\) \}/)
+  assert.match(client, /onChange: \(e\) => setDraw\('unet', e\.target\.value\)/)
+  // 失败要有提示，不再静默
+  assert.match(client, /drawWriteFailed:/)
+  assert.match(client, /drawWriteFailed: '写入失败，已回滚'/)
+  assert.match(client, /drawWriteFailed: 'Save failed, reverted'/)
+  assert.match(client, /data-comfy-drawerr/)
+  // 串行 + 去抖：同 key 的 pending 只留最后一个目标值
+  assert.match(client, /pending\.set\(key, value\)/)
+  assert.match(client, /if \(inflight !== null\) return/)
+})
+
+test('生图模型按会话独立：没有全局默认，也没有推广成全局的开关（k129）', () => {
+  const client = read('client.js')
+  const index = read('index.js')
+
+  // ── 宿主：只有两级，判定入口唯一 ──────────────────────────────────
+  assert.equal(typeof plugin.resolveDrawModel, 'function', '缺 resolveDrawModel')
+  const R = plugin.resolveDrawModel
+  // 会话里选的压过工具参数
+  assert.equal(R({ sessionUnet: 's.safetensors', argUnet: 'a.safetensors' }), 's.safetensors')
+  assert.equal(R({ argUnet: 'a.safetensors' }), 'a.safetensors')
+  // 空串 / 纯空白 / 非字符串一律当「没设」，继续往下落
+  assert.equal(R({ sessionUnet: '   ', argUnet: 'a.safetensors' }), 'a.safetensors')
+  assert.equal(R({ sessionUnet: '', argUnet: '' }), undefined)
+  assert.equal(R({}), undefined)
+  assert.equal(R(), undefined)
+  assert.equal(R({ sessionUnet: 42, argUnet: 'a.safetensors' }), 'a.safetensors')
+  // 已经没有「全局默认」这一层：传 globalUnet 也不该被采纳
+  assert.equal(R({ globalUnet: 'g.safetensors' }), undefined, 'resolveDrawModel 还在读 globalUnet')
+  assert.equal(R({ globalUnet: 'g.safetensors', argUnet: 'a.safetensors' }), 'a.safetensors')
+  assert.equal(R({ sessionUnet: '', globalUnet: 'g.safetensors', argUnet: 'a.safetensors' }), 'a.safetensors')
+
+  // 旧的两级函数保留，行为不变（老调用点还认它）
+  assert.equal(plugin.preferModel('g.safetensors', 'a.safetensors'), 'g.safetensors')
+  assert.equal(plugin.preferModel('', 'a.safetensors'), 'a.safetensors')
+  assert.equal(plugin.preferModel('  ', ''), undefined)
+
+  // ── 配置：draw 段里没有 unet 这个全局默认 ─────────────────────────
+  const drawDefaults = unwrap(Config({}).draw)
+  assert.equal(drawDefaults.unet, undefined, 'draw.unet 还在 schema 里 —— 全局默认没删干净')
+  assert.equal(drawDefaults.lora, undefined, 'draw.lora 还在 schema 里 —— LoRA 开关没搬去会话层')
+  assert.deepEqual(drawDefaults, { clipType: '', clip: '', vae: '' })
+  assert.doesNotMatch(index, /description\('全局默认生图模型/)
+  // profile 里残留的旧 draw.unet 会被透传（schemastery 对未知键不丢弃），但不参与功能
+  assert.equal(unwrap(Config({ draw: { unet: 'leftover.safetensors' } }).draw).unet, 'leftover.safetensors')
+  // readFeatureConfig 不是导出函数，直接盯源码：它拼出来的 draw 段里不该再有 unet
+  const readFeatStart = index.indexOf('function readFeatureConfig')
+  assert.ok(readFeatStart > 0, '找不到 readFeatureConfig')
+  const readFeatEnd = index.indexOf('\n}', readFeatStart)
+  assert.ok(readFeatEnd > readFeatStart, 'readFeatureConfig 体没闭合')
+  const readFeatBody = index.slice(readFeatStart, readFeatEnd)
+  const drawSegStart = readFeatBody.indexOf('draw: {')
+  assert.ok(drawSegStart > 0, 'readFeatureConfig 里没有 draw 段')
+  const drawSeg = readFeatBody.slice(drawSegStart, readFeatBody.indexOf('},', drawSegStart) + 2)
+  assert.doesNotMatch(drawSeg, /unet/, 'readFeatureConfig 还在把 draw.unet 当全局默认读出来')
+  assert.doesNotMatch(drawSeg, /lora/, 'readFeatureConfig 还在把 draw.lora 当全局默认读出来')
+
+  // ── 会话那份单独一个文件，按会话 id 取，不是塞进 config ────────────
+  assert.match(index, /const DRAW_SCOPE_ROUTE = '\/api\/comfyui\/draw-scope'/)
+  assert.match(index, /const drawScopeStore = createDrawScopeStore\(\{ filePath: defaultScopePath\(\) \}\)/)
+  assert.match(index, /const id = exec\?\.agent\?\.session\?\.id/)
+  assert.match(index, /async function drawModelFor\(exec, argUnet\)/)
+  assert.match(index, /model: resolveDrawModel\(\{ sessionUnet, argUnet \}\)/)
+  // comfy_run / comfy_review 都走这条链，不再各自 preferModel
+  assert.match(index, /const drawPick = await drawModelFor\(exec, args\.unet\)/)
+  assert.match(index, /const reviewPick = await drawModelFor\(exec\)/)
+  // LoRA 闸门按会话：唯一判定入口 loraAllowedFor(exec)，不再读全局 draw.lora
+  assert.match(index, /async function loraAllowedFor\(exec\)/)
+  assert.match(index, /const got = await drawScopeStore\.get\(sessionId\)/)
+  assert.match(index, /got\.ok && got\.lora === false \? false : DEFAULT_SCOPE_LORA/)
+  assert.match(index, /if \(args\.lora && !await loraAllowedFor\(exec\)\)/)
+  assert.match(index, /if \(args\.lora && !await loraAllowedFor\(exec\)\)/, 'comfy_review 也要走同一条闸门')
+  assert.doesNotMatch(index, /features\?\.draw\?\.lora|draw\.lora === true|draw\.lora !== true/)
+  // drawModelFor 不再产出 globalUnet
+  assert.doesNotMatch(index, /globalUnet/)
+
+  // 路由只读写会话那份：绝不回写 settings
+  const routeStart = index.indexOf('path: DRAW_SCOPE_ROUTE')
+  assert.ok(routeStart > 0, '没注册 draw-scope 路由')
+  const routeEnd = index.indexOf("'comfyui: /api/comfyui/draw-scope 路由'", routeStart)
+  assert.ok(routeEnd > routeStart, 'draw-scope 路由没走 scope.effect')
+  const routeBody = index.slice(routeStart, routeEnd)
+  assert.doesNotMatch(routeBody, /configForms|readFeatureConfig|draw\.unet/)
+
+  // comfy_models 里要把「本会话选的 / 自动」说清，且不再提全局默认
+  const feats = (extra = {}) => ({ draw: { ...extra }, loraDocs: {} })
+  const ownLine = plugin.describeDrawConfig(feats(), {}, 's.safetensors', true)[0]
+  assert.match(ownLine, /本会话选的/)
+  assert.match(ownLine, /s\.safetensors/)
+  const autoLine = plugin.describeDrawConfig(feats(), { diffusion_models: ['d.safetensors'] }, '', true)[0]
+  assert.match(autoLine, /自动/)
+  assert.match(autoLine, /d\.safetensors/)
+  const emptyLine = plugin.describeDrawConfig(feats(), {}, '', true)[0]
+  assert.match(emptyLine, /自动/)
+  assert.match(emptyLine, /得先装模型/)
+  assert.doesNotMatch([ownLine, autoLine, emptyLine].join('\n'), /全局默认/)
+  // 老调用点传三参数也不该把第三个位置当全局默认（签名已改成 scopeUnet）
+  assert.match(plugin.describeDrawConfig(feats(), { diffusion_models: ['d.safetensors'] }, '')[0], /自动/)
+  // LoRA 那半是第四个参数：关掉报「已关」，默认（不传）报「允许挂」（k142）
+  assert.match(plugin.describeDrawConfig(feats(), {}, '', false).join('\n'), /LoRA：已关/)
+  assert.match(plugin.describeDrawConfig(feats(), {}, '').join('\n'), /LoRA：允许挂/)
+
+  // ── 客户端：控件里那份只属于本会话，设置页里没有这一项 ──────────────
+  assert.match(client, /const DRAW_SCOPE_API = '\/api\/comfyui\/draw-scope'/)
+  assert.match(client, /async function loadDrawScope\(sessionId\)/)
+  assert.match(client, /async function saveDrawScope\(sessionId, patch\)/)
+  // 两条都走 hostFetch：桌面端页面来源是 dsh-app://app/，裸 fetch 到不了宿主
+  assert.doesNotMatch(client, /\bfetch\(DRAW_SCOPE_API\b/)
+  // 设置页不再可写 draw.unet
+  assert.doesNotMatch(client, /\['draw', 'unet'\],/, '设置页还把 draw.unet 当可编辑项')
+  // 控件空值 = 没选，走自动；文案里不该再有「跟随全局」
+  assert.match(client, /h\('option', \{ value: '' \}, t\('drawAuto'\)\)/)
+  assert.doesNotMatch(client, /drawFollowGlobal/)
+  assert.doesNotMatch(client, /const effectiveUnet/)
+  assert.doesNotMatch(client, /globalUnet/)
+  // k129 / k142：两半都写会话那份 —— unet 传字符串、lora 传 patch，都走 saveDrawScope
+  assert.match(client, /saveDrawScope\(target, patch\)/)
+  assert.match(client, /\{ lora: value === true \}/)
+  // 绝不回写全局 config：draw.lora / draw.unet 的 mutate 写法都要消失
+  assert.doesNotMatch(client, /path: \['draw', 'lora'\]/)
+  assert.doesNotMatch(client, /path: \['draw', 'unet'\]/)
+  // 明确不做「设为全局」的推广开关：本会话换模型永远不波及别人
+  assert.doesNotMatch(client, /drawPromoteGlobal|data-comfy-promote/)
 })
 
 test('README 与 locale 里没有本机硬件实况（显卡/显存/具体模型文件名）', () => {

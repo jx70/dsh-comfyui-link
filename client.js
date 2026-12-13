@@ -15,7 +15,8 @@
  *      agentPreset 投影（state.byId[sessionId].projectionValues.agentPreset），
  *      跟出厂 AgentPresetLabel 读的是同一份数据。
  *      这两个是即时生效的（改一下立刻写），因为它们要跟着手边的对话走。
- *      底层是同一个 configForms 命名空间里的 `draw` 段（volatile）。
+ *      k129 / k142：两者都按会话独立，各存一份在 draw-scope 路由后面
+ *      （不再是 configForms 里的全局 `draw` 段）。
  *
  * 这里不依赖 @deepseek-ai/dsh-client-ui-primitives（那套是官方壳内部件），
  * 而是直接绑定宿主侧已经生成好的 `configForms` 命名空间，用 React 手写。
@@ -85,9 +86,16 @@ window.__ModuleLoader__.load({
         drawHint: '出图用的模型（整合包/三件套均可）',
         drawGroupUnet: '扩散模型（三件套）',
         drawGroupCheckpoint: '整合包（checkpoints，一个文件带 MODEL/CLIP/VAE）',
-        allowLora: '允许挂 LoRA（点一下关掉）',
-        loraBlocked: 'LoRA 已关：不允许挂角色 LoRA（点一下打开）',
+        allowLora: '允许挂 LoRA（本会话开着，点一下关掉）',
+        loraBlocked: 'LoRA 已关：本会话不允许挂角色 LoRA（点一下打开）',
         drawLoadFailed: '读不到 ComfyUI 模型清单',
+        drawWriteFailed: '写入失败，已回滚',
+        drawWriteRejected: '没保存成功（后端拒绝或网络异常）',
+        drawWriteOffline: '连不上后端',
+        drawWriting: '正在写入…',
+        // ── k129：生图模型按会话独立 ──
+        drawScopeLoading: '正在读取本会话的模型…',
+        drawScopeFailed: '读不到本会话的模型设置',
         // ── 会话视图「ComfyUI」页 ──
         viewTab: 'ComfyUI',
         wsWorkflow: '工作流',
@@ -109,6 +117,7 @@ window.__ModuleLoader__.load({
         wsSteps: '步数',
         wsCfg: 'CFG',
         wsSeed: '种子',
+        wsDenoise: '去噪强度',
         wsSampler: '采样器',
         wsScheduler: '调度器',
         wsLora: 'LoRA',
@@ -143,6 +152,33 @@ window.__ModuleLoader__.load({
         wsKindOutput: '输出',
         wsKindOther: '其他',
         wsLegendHint: '点击高亮该类节点，再点一次取消',
+        // ── k124：节点图里选中采样器改参重提交 ──
+        wsNoSamplers: '这张工作流没有可编辑的采样器节点（KSampler / KSamplerAdvanced）。',
+        wsPickSampler: '请在左侧节点图里点选一个采样器节点，查看并修改它的采样参数。',
+        wsSelectedSampler: '已选中采样器节点 #{id}（{type}）',
+        wsSamplerParams: '采样器参数',
+        wsSelectNodeHint: '点选采样器节点可查看并改参；再点一次取消选中。',
+        // ── k124 扩展：任意可改参节点选中编辑 ──
+        wsNodeParams: '节点参数',
+        wsNoEditableNodes: '这张工作流没有可编辑的参数节点。',
+        wsPickEditNode: '请在左侧节点图里点选一个可编辑节点（加载器 / 文本 / 潜变量 / 采样器 / LoRA / 输出）。',
+        wsSelectedNode: '已选中节点 #{id}（{type}）',
+        wsSelectEditNodeHint: '点选可编辑节点可查看并改参；再点一次取消选中。',
+        wsStageEdit: '保存此节点修改',
+        wsSubmitAll: '一并提交（{n} 项）',
+        wsClearStaged: '清空暂存',
+        wsStagedHint: '已暂存 {n} 项修改（节点参数 / LoRA），全部调完后点「一并提交」。',
+        wsStagedHintPick: '已暂存修改；可继续点选其他节点调整，或点「一并提交」',
+        wsModel: '模型',
+        wsNodeType: '类型',
+        wsFilenamePrefix: '文件名前缀',
+        wsBatch: '批量',
+        wsStartStep: '起始步',
+        wsEndStep: '结束步',
+        wsControlAfterGenerate: '生成后种子',
+        wsVae: 'VAE',
+        wsAddNoise: '加噪声',
+        wsReturnLeftover: '返回剩余噪声',
         // 节点用途说明（具体节点优先，按类别兜底）
         wsHelpCheckpoint: '加载生图模型（MODEL / CLIP / VAE）',
         wsHelpUnet: '加载扩散模型（三件套的 MODEL）',
@@ -167,6 +203,8 @@ window.__ModuleLoader__.load({
         wsHelpKindOther: '其他处理节点',
         // 队列条目
         wsQNodes: '{n} 个节点',
+        wsQDuration: '耗时',
+        wsQElapsed: '已用时',
         wsQPrompt: '提示词',
         wsQNoPrompt: '（无提示词信息）',
         wsQOpen: '查看它的工作流',
@@ -176,7 +214,7 @@ window.__ModuleLoader__.load({
         wsQModel: '模型',
         wsLoraAdd: '+ 添加 LoRA',
         wsLoraDel: '删除',
-        wsLoraNone: '还没加 LoRA。点上面按钮添加。',
+        wsLoraNone: '还没有新增 LoRA（已有的不在这里显示）。点上面按钮添加。',
         wsLoraModelStrength: '模型强度',
         wsLoraClipStrength: '文本强度',
         wsLoraPick: '选择 LoRA 文件',
@@ -236,9 +274,16 @@ window.__ModuleLoader__.load({
         drawHint: 'Generation model (checkpoint or diffusion model)',
         drawGroupUnet: 'Diffusion models',
         drawGroupCheckpoint: 'Checkpoints (single-file MODEL/CLIP/VAE)',
-        allowLora: 'LoRA allowed (click to turn off)',
-        loraBlocked: 'LoRA off: character LoRAs are blocked (click to allow)',
+        allowLora: 'LoRA allowed for this session (click to turn off)',
+        loraBlocked: 'LoRA off for this session: character LoRAs are blocked (click to allow)',
         drawLoadFailed: 'Cannot read the ComfyUI model list',
+        drawWriteFailed: 'Save failed, reverted',
+        drawWriteRejected: 'Not saved (backend rejected it or the request failed)',
+        drawWriteOffline: 'Cannot reach the backend',
+        drawWriting: 'Saving…',
+        // ── k129: the generation model is per session ──
+        drawScopeLoading: 'Reading this session’s model…',
+        drawScopeFailed: 'Cannot read this session’s model setting',
         // ── Conversation view "ComfyUI" page ──
         viewTab: 'ComfyUI',
         wsWorkflow: 'Workflow',
@@ -260,6 +305,7 @@ window.__ModuleLoader__.load({
         wsSteps: 'Steps',
         wsCfg: 'CFG',
         wsSeed: 'Seed',
+        wsDenoise: 'Denoise',
         wsSampler: 'Sampler',
         wsScheduler: 'Scheduler',
         wsLora: 'LoRA',
@@ -294,6 +340,33 @@ window.__ModuleLoader__.load({
         wsKindOutput: 'Output',
         wsKindOther: 'Other',
         wsLegendHint: 'Click to highlight nodes of this kind, click again to clear',
+        // k124: pick a sampler node in the graph and resubmit with edited params
+        wsNoSamplers: 'This workflow has no editable sampler node (KSampler / KSamplerAdvanced).',
+        wsPickSampler: 'Click a sampler node in the graph to view and edit its sampling parameters.',
+        wsSelectedSampler: 'Selected sampler node #{id} ({type})',
+        wsSamplerParams: 'Sampler parameters',
+        wsSelectNodeHint: 'Click a sampler node to view/edit its parameters; click again to deselect.',
+        // k124 extension: pick any editable node in the graph
+        wsNodeParams: 'Node parameters',
+        wsNoEditableNodes: 'This workflow has no editable parameter nodes.',
+        wsPickEditNode: 'Click an editable node in the graph (loader / text / latent / sampler / LoRA / output).',
+        wsSelectedNode: 'Selected node #{id} ({type})',
+        wsSelectEditNodeHint: 'Click an editable node to view/edit its parameters; click again to deselect.',
+        wsStageEdit: 'Save node edit',
+        wsSubmitAll: 'Submit all ({n})',
+        wsClearStaged: 'Clear staged',
+        wsStagedHint: '{n} change(s) staged (node params / LoRA). Adjust all you need, then click "Submit all".',
+        wsStagedHintPick: 'Edits staged; keep picking other nodes to adjust, or click "Submit all"',
+        wsModel: 'Model',
+        wsNodeType: 'Type',
+        wsFilenamePrefix: 'Filename prefix',
+        wsBatch: 'Batch',
+        wsStartStep: 'Start step',
+        wsEndStep: 'End step',
+        wsControlAfterGenerate: 'Control after generate',
+        wsVae: 'VAE',
+        wsAddNoise: 'Add noise',
+        wsReturnLeftover: 'Return leftover noise',
         // What each node does (specific node first, category fallback)
         wsHelpCheckpoint: 'Loads the model (MODEL / CLIP / VAE)',
         wsHelpUnet: 'Loads the diffusion model (MODEL in a triad)',
@@ -318,6 +391,8 @@ window.__ModuleLoader__.load({
         wsHelpKindOther: 'Other processing node',
         // Queue entries
         wsQNodes: '{n} nodes',
+        wsQDuration: 'Duration',
+        wsQElapsed: 'Elapsed',
         wsQPrompt: 'Prompt',
         wsQNoPrompt: '(no prompt info)',
         wsQOpen: 'View its workflow',
@@ -327,7 +402,7 @@ window.__ModuleLoader__.load({
         wsQModel: 'Model',
         wsLoraAdd: '+ Add LoRA',
         wsLoraDel: 'Remove',
-        wsLoraNone: 'No LoRA yet. Click Add above.',
+        wsLoraNone: 'No new LoRA (existing ones are hidden). Click Add above.',
         wsLoraModelStrength: 'Model strength',
         wsLoraClipStrength: 'CLIP strength',
         wsLoraPick: 'Pick a LoRA file',
@@ -370,8 +445,13 @@ window.__ModuleLoader__.load({
 [data-ws-lora-editor]{margin-top:12px;padding:10px;border:1px solid var(--dsw-alias-border,rgba(128,128,128,.18));
   border-radius:var(--dsw-radius-md,12px);background:var(--dsw-alias-bg-layer-1,rgba(128,128,128,.05));}
 [data-ws-lora-list]{display:flex;flex-direction:column;gap:10px;margin:8px 0;}
-[data-ws-lora-row]{display:grid;grid-template-columns:2fr 1fr 1fr auto;gap:8px;align-items:end;
+/* 面板只有 ~360px 宽：选择框独占一行，两个强度并排，删除键跨两行靠右 */
+[data-ws-lora-row]{display:grid;grid-template-columns:1fr 1fr auto;gap:8px;align-items:end;
   padding:8px;border-radius:var(--dsw-radius-sm,8px);background:var(--dsw-alias-bg-layer-1,rgba(128,128,128,.08));}
+[data-ws-lora-row]>[data-ws-lora-pick]{grid-column:1/3;grid-row:1;}
+[data-ws-lora-row]>[data-ws-lora-sm]{grid-column:1;grid-row:2;}
+[data-ws-lora-row]>[data-ws-lora-sc]{grid-column:2;grid-row:2;}
+[data-ws-lora-row]>[data-ws-lora-del]{grid-column:3;grid-row:1/3;align-self:center;}
 [data-ws-lora-del]{height:32px;min-width:32px;padding:0 8px;font-size:16px;line-height:1;}
 [data-ws-lora-add]{margin-top:2px;}
 [data-comfy-num]{width:88px;}
@@ -425,6 +505,10 @@ window.__ModuleLoader__.load({
 [data-comfy-savebar]{display:flex;align-items:center;gap:10px;padding:0 2px 8px;
   border-bottom:.5px solid var(--dsw-alias-border-l2,rgba(127,127,127,.16));}
 [data-comfy-drawbar]{display:flex;align-items:center;gap:6px;min-width:0;}
+/* 写入进行中只挂 aria-busy，不调透明度 —— 乐观态已经是目标值，闪一下反而像卡顿 */
+[data-comfy-drawerr]{flex:none;width:16px;height:16px;line-height:16px;text-align:center;border-radius:50%;
+  font-size:11px;font-weight:600;cursor:pointer;
+  color:var(--dsw-alias-state-error-primary);border:.5px solid var(--dsw-alias-state-error-primary);}
 [data-comfy-mini]{max-width:190px;box-sizing:border-box;height:26px;padding:0 24px 0 8px;border-radius:var(--dsw-radius-sm,8px);
   font-size:12px;cursor:pointer;appearance:none;
   border:.5px solid var(--dsw-alias-border-l3,rgba(128,128,128,.28));
@@ -503,12 +587,22 @@ window.__ModuleLoader__.load({
 [data-ws-node]{transition:opacity .15s,box-shadow .15s;}
 [data-ws-node][data-ws-hl]{box-shadow:0 0 0 2px var(--ws-node-color),0 0 16px 2px var(--ws-node-color);z-index:3;}
 [data-ws-node][data-ws-dim]{opacity:.22;filter:grayscale(.6);}
+[data-ws-node][data-ws-selectable]{cursor:pointer;}
+[data-ws-node][data-ws-selectable]:focus-visible{outline:none;box-shadow:0 0 0 2px var(--dsw-focus-ring-color,var(--comfy-accent));}
+[data-ws-node][data-ws-selected]{box-shadow:0 0 0 2px var(--dsw-alias-accent,var(--comfy-accent,#3b82f6)),0 0 18px 3px var(--ws-node-color);z-index:4;border-color:var(--dsw-alias-accent,var(--comfy-accent,#3b82f6));}
 [data-ws-edges] path{transition:stroke-opacity .15s,stroke-width .15s;}
 [data-ws-grid]{display:grid;grid-template-columns:repeat(2,1fr);gap:8px;}
 [data-ws-field]{display:flex;flex-direction:column;gap:3px;min-width:0;}
 [data-ws-field][data-ws-wide]{grid-column:1/-1;}
 [data-ws-label]{font-size:11px;font-weight:500;color:var(--dsw-alias-label-secondary,#9aa0a6);}
 [data-ws-textarea]{height:auto;min-height:56px;padding:6px 10px;resize:vertical;font-family:inherit;}
+[data-ws-actions]{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:2px;}
+[data-comfy-btn][data-primary]{background:var(--comfy-accent,var(--dsw-alias-brand-primary,var(--dsw-alias-accent)));}
+[data-comfy-btn][data-clear]{background:transparent;border:1px solid var(--dsw-alias-border,rgba(128,128,128,.18));}
+[data-ws-staged-note]{font-size:11px;line-height:16px;color:var(--dsw-alias-accent,var(--comfy-accent,#3b82f6));}
+[data-ws-staged-list]{display:flex;gap:4px;flex-wrap:wrap;}
+[data-ws-staged-chip]{font-family:var(--dsw-font-mono,monospace);font-size:11px;padding:1px 7px;border-radius:999px;
+  background:var(--dsw-alias-bg-layer-1,rgba(128,128,128,.1));border:1px solid var(--dsw-alias-accent,var(--comfy-accent,#3b82f6));}
 [data-ws-picker]{display:flex;flex-direction:column;gap:4px;padding:8px 10px;border-radius:var(--dsw-radius-xl,16px);
   background:var(--dsw-alias-settings-card-fill,transparent);flex:none;}
 [data-ws-pick-list]{display:flex;flex-direction:column;gap:4px;overflow-y:auto;max-height:150px;}
@@ -570,6 +664,161 @@ window.__ModuleLoader__.load({
       const read = React.useCallback(() => (form ? form.getSnapshot() : undefined), [form])
       return React.useSyncExternalStore(subscribe, read, read)
     }
+
+    /* #region draw-writer —— 绘图控件的乐观写入队列（纯逻辑，无 React，测试会整段取出跑） */
+    /**
+     * draw 段的乐观写入队列。
+     *
+     * 为什么不直接 `form.mutate(...)`：mutate 是「串行队列 + 后端往返」，快照要等
+     * response 回来才由 mirror.acceptView 更新，所以点了以后 UI 得等一个 RTT 才变色；
+     * 快速连点还会基于同一份旧快照反复算 `!lora`，最后状态可能跟手点的对不上。
+     *
+     * 这里把「想写什么」和「已经写成什么」分开：
+     *   · set(key, value) 立刻返回新视图（UI 马上变色），并把目标值压进 pending；
+     *   · 同一个 key 连续压只保留最后一个目标值（连点不堆积请求，也不丢最后状态）；
+     *   · 单个 worker 串行 flush，一次只发一个 write；
+     *   · 成功 → 丢掉该 key 的覆盖，UI 交回服务端真值（此时两边相等，不会闪）；
+     *   · 失败（抛错或 resolve(false)）→ 丢掉覆盖回滚到服务端真值，并给出错误文案，
+     *     队列继续往下走，不会卡死。
+     *
+     * @param {object} options
+     * @param {() => {unet: string, lora: boolean}} options.readServer 读服务端当前值
+     * @param {(key: string, value: any) => any} options.write 真正落盘（可返回 Promise）
+     * @param {(view: object) => void} [options.onChange] 视图变化回调
+     */
+    function createDrawWriter(options) {
+      const readServer = options.readServer
+      const write = options.write
+      const notify = typeof options.onChange === 'function' ? options.onChange : () => {}
+
+      const pending = new Map()
+      const overrides = Object.create(null)
+      const resolved = new Set()
+      let inflight = null
+      let error = ''
+      let detached = false
+
+      const serverOf = (key) => {
+        const server = readServer() || {}
+        if (key === 'lora') return server.lora === true
+        return typeof server.unet === 'string' ? server.unet : ''
+      }
+
+      const view = () => ({
+        unet: 'unet' in overrides ? overrides.unet : serverOf('unet'),
+        lora: 'lora' in overrides ? overrides.lora === true : serverOf('lora'),
+        error,
+        busy: inflight !== null || pending.size > 0,
+      })
+
+      const settle = (key, ok, message) => {
+        if (ok) {
+          resolved.add(key)
+          error = ''
+          // 宿主是在 mutate resolve **之前**就 acceptView 了新快照，所以此刻读到的
+          // 通常已经是刚写成的值：相等就直接收口，省掉「等下一个快照」这一步。
+          // 万一读到的还是旧值（别家实现是 resolve 之后才推快照），就留着覆盖，
+          // 等 sync() 在新快照到达时收口，UI 不会闪回旧值。
+          if (serverOf(key) === overrides[key]) {
+            delete overrides[key]
+            resolved.delete(key)
+          }
+        } else {
+          resolved.delete(key)
+          error = message || 'write-failed'
+          if (pending.has(key)) {
+            // 失败期间用户又点了一次：以那个新目标为准，继续写；不连累它
+            overrides[key] = pending.get(key)
+          } else {
+            // 回滚：覆盖丢掉，UI 立刻回到服务端真值
+            delete overrides[key]
+          }
+        }
+        if (!detached) notify(view())
+      }
+
+      const flush = () => {
+        // 注意：这里**不**看 detached —— 组件卸载也要把已排队的写入发完，
+        // detached 只负责「不再回调 UI」。
+        if (inflight !== null) return
+        const head = pending.entries().next()
+        if (head.done) return
+        const key = head.value[0]
+        const value = head.value[1]
+        pending.delete(key)
+        inflight = key
+        let task
+        try {
+          task = Promise.resolve(write(key, value))
+        } catch (e) {
+          task = Promise.reject(e)
+        }
+        task.then(
+          (result) => {
+            inflight = null
+            settle(key, result !== false, result === false ? 'rejected' : '')
+            flush()
+          },
+          (e) => {
+            inflight = null
+            settle(key, false, e && e.message ? e.message : String(e))
+            flush()
+          },
+        )
+      }
+
+      return {
+        view,
+        /** 立即回显 + 排队落盘 */
+        set(key, value) {
+          if (detached) return view()
+          overrides[key] = value
+          pending.set(key, value)
+          const next = view()
+          notify(next)
+          flush()
+          return next
+        },
+        /**
+         * 服务端快照变了：把已经确认写成的覆盖交还回去。
+         *
+         * mutate 是「先 acceptView 新快照、再 resolve」，所以确认（resolved）之后
+         * 到达的这次快照里已经是刚写的值，交还不会闪；反过来若服务端没接受
+         * （resolve(false)/抛错）走的是 settle 的回滚分支，根本不会进 resolved。
+         */
+        sync() {
+          if (detached) return view()
+          let changed = false
+          for (const key of Object.keys(overrides)) {
+            if (pending.has(key) || inflight === key) continue
+            if (!resolved.has(key) && serverOf(key) !== overrides[key]) continue
+            delete overrides[key]
+            resolved.delete(key)
+            changed = true
+          }
+          const next = view()
+          if (changed) notify(next)
+          return next
+        },
+        /** 组件卸载/换会话：不再通知，但已排队的写入继续发完 */
+        detach() {
+          detached = true
+          return view()
+        },
+        /** 清掉错误提示（下一次成功写入也会清） */
+        clearError() {
+          if (!error) return view()
+          error = ''
+          if (!detached) notify(view())
+          return view()
+        },
+        /** 测试与调试用：队列里还剩什么 */
+        stats() {
+          return { pending: [...pending.keys()], inflight, overrides: { ...overrides }, error }
+        },
+      }
+    }
+    /* #endregion draw-writer */
 
     function Switch({ on, onChange, disabled }) {
       return h('button', {
@@ -648,6 +897,8 @@ window.__ModuleLoader__.load({
     const PICK_API = '/api/comfyui/pick-directory'
     /* 宿主侧的路由：LoRA 提示词目录里识别到几篇文档 */
     const LORA_DOCS_API = '/api/comfyui/lora-docs'
+    /* k129：本会话自己选的生图模型（按会话独立，设置页里没有这一项） */
+    const DRAW_SCOPE_API = '/api/comfyui/draw-scope'
 
     // ── k91 会话视图「ComfyUI」页的数据路由 ──────────────────────────────
     const WORKSPACE_API = {
@@ -743,6 +994,47 @@ window.__ModuleLoader__.load({
       }
     }
 
+    /**
+     * k129 / k142：读 / 写「本会话自己的生图模型与 LoRA 开关」。
+     * 两者都按会话独立，没有全局默认值 —— 换个会话就是另一份，互不影响。
+     * 新会话的默认态是 { unet: '', lora: true }（自动挑模型 + 允许挂 LoRA）。
+     */
+    async function loadDrawScope(sessionId) {
+      const query = new URLSearchParams({ sessionId: String(sessionId) })
+      const res = await hostFetch(`${DRAW_SCOPE_API}?${query.toString()}`, { credentials: 'same-origin' })
+      let body = null
+      try { body = await res.json() } catch { body = null }
+      if (!res.ok || !body || body.ok !== true) {
+        throw new Error(body?.reason || body?.error || `HTTP ${res.status}`)
+      }
+      return {
+        unet: typeof body.unet === 'string' ? body.unet : '',
+        lora: body.lora !== false,
+      }
+    }
+
+    /** 只写给了的字段：unet / lora 各自独立，互不覆盖 */
+    async function saveDrawScope(sessionId, patch) {
+      const payload = { sessionId: String(sessionId) }
+      if (patch && 'unet' in patch) payload.unet = typeof patch.unet === 'string' ? patch.unet : ''
+      if (patch && 'lora' in patch) payload.lora = patch.lora === true
+      const res = await hostFetch(DRAW_SCOPE_API, {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(payload),
+      })
+      let body = null
+      try { body = await res.json() } catch { body = null }
+      if (!res.ok || !body || body.ok !== true) {
+        throw new Error(body?.reason || body?.error || `HTTP ${res.status}`)
+      }
+      return {
+        unet: typeof body.unet === 'string' ? body.unet : '',
+        lora: body.lora !== false,
+      }
+    }
+
     /* 值编码成 "provider|model"，空串 = 跟随当前会话模型 */
     function encodeModel(provider, model) {
       return provider && model ? `${provider}|${model}` : ''
@@ -819,7 +1111,11 @@ window.__ModuleLoader__.load({
       )
     }
 
-    /* 设置页里参与「草稿 + 保存」的字段（draw 段属于对话栏，不在设置页） */
+    /*
+     * 设置页里参与「草稿 + 保存」的字段。
+     * k129 / k142：生图模型与 LoRA 开关都不在这里 —— 它们按会话各存一份
+     * （draw-scope 路由），设置页不提供全局默认。
+     */
     const EDITABLE = [
       ['review', 'enabled'],
       ['review', 'provider'],
@@ -1141,14 +1437,83 @@ window.__ModuleLoader__.load({
      * **只在「绘图模式」里出现** —— 会话的 agentPreset 投影不是 draw 时整体返回 null，
      * 别的模式（标准/极简/PTC/创造）不该被这两个用不上的控件占位。
      * 新建会话还没记录投影时，退回「默认预设」来判（两者都不是 draw 就不显示）。
-     * 这两项是即时生效的（改一下立刻写回 draw 段），所以不参与设置页的「保存」。
+     *
+     * k129：模型按会话独立 ——
+     *   · 这里下拉选的那份只属于这个会话，换会话不继承，新建会话默认「自动」；
+     *   · 没有全局默认值，也没有「设为全局」的入口。
+     * k142：LoRA 开关同样按会话独立（新会话默认开）——
+     *   · 点一下只改这个会话那一份，写的是 draw-scope 路由，不再碰全局 config；
+     *   · 换会话读回它自己的开关，新建会话从默认（开）开始。
      */
     function DrawBar({ form, t, sessionId, useSessions, defaultPresetOf }) {
       const snap = useForm(form)
       const [models, setModels] = React.useState({ status: 'loading', names: [], unets: [], checkpoints: [], error: '' })
       const [fallbackPreset, setFallbackPreset] = React.useState(undefined)
+      // 本会话自己那份绘图偏好（unet 空 = 没选走自动；lora 新会话默认开）
+      const [scope, setScope] = React.useState({ status: 'idle', unet: '', lora: true, error: '' })
+      // 乐观写入器自己管状态，这里只负责「它说变了就重渲染」
+      const [, bumpLocal] = React.useState(0)
       const alive = React.useRef(true)
-      React.useEffect(() => () => { alive.current = false }, [])
+      const scopeRef = React.useRef({ unet: '', lora: true })
+      const sessionRef = React.useRef(sessionId)
+      // 服务端真值：两半都来自这个会话自己那份（不再有 config 参与）
+      const serverRef = React.useRef({ unet: '', lora: true })
+      const writer = React.useRef(null)
+      if (writer.current === null) {
+        writer.current = createDrawWriter({
+          readServer: () => serverRef.current,
+          write: (key, value) => {
+            const target = sessionRef.current
+            if (!target) return Promise.reject(new Error('session-unavailable'))
+            // 只写本会话那一份：unet 空串 = 清掉选择回到自动；lora 就是开/关
+            const patch = key === 'unet'
+              ? { unet: typeof value === 'string' ? value : '' }
+              : { lora: value === true }
+            return saveDrawScope(target, patch)
+              .then((saved) => {
+                scopeRef.current = saved
+                if (alive.current) setScope({ status: 'ready', unet: saved.unet, lora: saved.lora, error: '' })
+                return true
+              })
+          },
+          onChange: () => bumpLocal((n) => n + 1),
+        })
+      }
+      React.useEffect(() => () => { alive.current = false; writer.current.detach() }, [])
+
+      // 会话变了（切会话 / 新建会话）就重新读一次它自己的覆盖
+      React.useEffect(() => {
+        sessionRef.current = sessionId
+        if (!sessionId) {
+          scopeRef.current = { unet: '', lora: true }
+          setScope({ status: 'ready', unet: '', lora: true, error: '' })
+          return undefined
+        }
+        let live = true
+        setScope((prev) => ({ ...prev, status: 'loading' }))
+        loadDrawScope(sessionId).then(
+          (got) => {
+            if (!live) return
+            scopeRef.current = got
+            setScope({ status: 'ready', unet: got.unet, lora: got.lora, error: '' })
+          },
+          (error) => {
+            if (!live) return
+            // 读不到就按默认（自动 + LoRA 开）显示，别把控件锁成「已关」
+            scopeRef.current = { unet: '', lora: true }
+            setScope({ status: 'error', unet: '', lora: true, error: error?.message ?? String(error) })
+          },
+        )
+        return () => { live = false }
+      }, [sessionId])
+
+      // 服务端真值一变就对齐一次：确认写成的覆盖就地交还给真值。
+      // 放在 effect 里跑，避免在 render 期间触发额外渲染。
+      React.useEffect(() => {
+        if (writer.current === null) return
+        serverRef.current = { unet: scopeRef.current.unet, lora: scopeRef.current.lora }
+        writer.current.sync()
+      }, [scope])
 
       // 跟出厂 AgentPresetLabel 读同一份投影：新建会话还没记录 preset 时是 undefined
       const readPreset = typeof useSessions === 'function' ? useSessions : () => undefined
@@ -1185,14 +1550,23 @@ window.__ModuleLoader__.load({
 
       if (!inDraw) return null
       if (!snap || snap.status === 'unavailable' || snap.status === 'loading') return null
-      const value = snap.value || {}
-      const draw = value.draw || {}
       const disabled = snap.writable === false
-      const unet = typeof draw.unet === 'string' ? draw.unet : ''
-      const lora = draw.lora === true
-      const setDraw = (key, v) => {
-        form.mutate([{ op: 'set', path: ['draw', key], value: v }]).catch(() => {})
+      // k129 / k142：两半都按会话独立 —— 服务端真值就是这个会话自己那份
+      serverRef.current = { unet: scopeRef.current.unet, lora: scopeRef.current.lora }
+      const local = writer.current.view()
+      // writer 的 unet 就是本会话选的那个（'' = 没选，用自动）
+      const unet = local.unet
+      const lora = local.lora
+      const setDraw = (key, v) => { writer.current.set(key, v) }
+      // 错误码 → 人话：rejected 是后端明确不接受，其余（断网/异常）带原始 message
+      const errorText = (code) => {
+        if (!code) return ''
+        if (code === 'rejected') return t('drawWriteRejected')
+        if (code === 'session-unavailable') return t('drawWriteOffline')
+        if (code === 'form-unavailable') return t('drawWriteOffline')
+        return code
       }
+      const writeError = local.error ? `${t('drawWriteFailed')}：${errorText(local.error)}` : ''
 
       const total = models.unets.length + models.checkpoints.length
       const note = models.status === 'error'
@@ -1200,6 +1574,13 @@ window.__ModuleLoader__.load({
         : models.status === 'loading'
           ? t('loading')
           : `${t('drawHint')}${total > 0 ? `（${total}）` : ''}`
+      // 写失败：把错误也挂进 title，控件本身不用撑开一行
+      const scopeNote = scope.status === 'error'
+        ? `${t('drawScopeFailed')}：${scope.error}`
+        : scope.status === 'loading'
+          ? t('drawScopeLoading')
+          : ''
+      const barTitle = [writeError, scopeNote, note].filter(Boolean).join('\n')
       const stale = unet !== '' && !models.names.includes(unet)
       // 整合包（checkpoints）和三件套分两组列，选中的名字自己说明用哪种加载器
       const groups = []
@@ -1212,15 +1593,16 @@ window.__ModuleLoader__.load({
           models.checkpoints.map((name) => h('option', { key: name, value: name }, name))))
       }
 
-      return h('div', { 'data-comfy-drawbar': '', title: note },
+      return h('div', { 'data-comfy-drawbar': '', title: barTitle, 'aria-busy': local.busy ? 'true' : 'false' },
         h('select', {
           'data-comfy-mini': '',
           'aria-label': t('drawModel'),
-          title: note,
+          title: barTitle,
           value: unet,
           disabled: Boolean(disabled) || models.status === 'loading',
           onChange: (e) => setDraw('unet', e.target.value),
         },
+          // 空值 = 本会话没选，出图时用「自动」（文件夹里第一个）
           h('option', { value: '' }, t('drawAuto')),
           stale ? h('option', { value: unet }, unet) : null,
           groups),
@@ -1232,7 +1614,18 @@ window.__ModuleLoader__.load({
           disabled: Boolean(disabled),
           title: lora ? t('allowLora') : t('loraBlocked'),
           onClick: () => { if (!disabled) setDraw('lora', !lora) },
-        }, 'LoRA'))
+        }, 'LoRA'),
+        // 写失败只放一个角标：撑开一行会把输入框顶歪，全文在 title 里
+        writeError
+          ? h('span', {
+            'data-comfy-drawerr': '',
+            'data-bad': '',
+            role: 'status',
+            'aria-live': 'polite',
+            title: writeError,
+            onClick: () => writer.current.clearError(),
+          }, '!')
+          : null)
     }
 
     // ════════════════════════════════════════════════════════════════════════
@@ -1265,6 +1658,74 @@ window.__ModuleLoader__.load({
     ]
     const WS_OTHER = { id: 'other', label: 'wsKindOther', color: '#94a3b8' }
     const kindOf = (classType) => WS_KINDS.find((k) => k.test.test(classType || '')) ?? WS_OTHER
+
+    /** k124 扩展：任意可改参节点的字段 schema。只暴露标量/枚举输入，连线引用（数组）一律不暴露。 */
+    const SEED_KEY = (inputs) => (inputs && typeof inputs === 'object' && 'noise_seed' in inputs ? 'noise_seed' : 'seed')
+    const EDITABLE_SCHEMAS = [
+      { test: /^KSamplerAdvanced$/, fields: [
+        { key: 'steps', label: 'wsSteps', type: 'number' },
+        { key: 'cfg', label: 'wsCfg', type: 'number', step: '0.1' },
+        { key: 'noise_seed', label: 'wsSeed', type: 'number', keyOf: SEED_KEY },
+        { key: 'denoise', label: 'wsDenoise', type: 'number', step: '0.01' },
+        { key: 'sampler_name', label: 'wsSampler', type: 'enum', source: 'samplers' },
+        { key: 'scheduler', label: 'wsScheduler', type: 'enum', source: 'schedulers' },
+        { key: 'start_at_step', label: 'wsStartStep', type: 'number' },
+        { key: 'end_at_step', label: 'wsEndStep', type: 'number' },
+        { key: 'control_after_generate', label: 'wsControlAfterGenerate', type: 'text' },
+        { key: 'add_noise', label: 'wsAddNoise', type: 'bool' },
+        { key: 'return_with_leftover_noise', label: 'wsReturnLeftover', type: 'bool' },
+      ] },
+      { test: /^KSampler$/, fields: [
+        { key: 'steps', label: 'wsSteps', type: 'number' },
+        { key: 'cfg', label: 'wsCfg', type: 'number', step: '0.1' },
+        { key: 'seed', label: 'wsSeed', type: 'number' },
+        { key: 'denoise', label: 'wsDenoise', type: 'number', step: '0.01' },
+        { key: 'sampler_name', label: 'wsSampler', type: 'enum', source: 'samplers' },
+        { key: 'scheduler', label: 'wsScheduler', type: 'enum', source: 'schedulers' },
+      ] },
+      { test: /checkpointloader/i, fields: [{ key: 'ckpt_name', label: 'wsModel', type: 'enum', source: 'checkpoints' }] },
+      { test: /unetloader/i, fields: [{ key: 'unet_name', label: 'wsModel', type: 'enum', source: 'diffusion_models' }] },
+      { test: /vaeloader/i, fields: [{ key: 'vae_name', label: 'wsVae', type: 'enum', source: 'vae' }] },
+      { test: /cliploader/i, fields: [
+        { key: 'clip_name', label: 'wsModel', type: 'enum', source: 'text_encoders' },
+        { key: 'type', label: 'wsNodeType', type: 'enum', source: 'clipTypes', fallback: ['stable_diffusion', 'sdxl', 'sd3', 'flux'] },
+      ] },
+      { test: /textencode/i, fields: [{ key: 'text', label: 'wsPrompt', type: 'textarea' }] },
+      { test: /latent|noise/i, fields: [
+        { key: 'width', label: 'wsWidth', type: 'number' },
+        { key: 'height', label: 'wsHeight', type: 'number' },
+        { key: 'batch_size', label: 'wsBatch', type: 'number' },
+      ] },
+      { test: /loraloader/i, fields: [
+        { key: 'lora_name', label: 'wsLora', type: 'enum', source: 'loras' },
+        { key: 'strength_model', label: 'wsLoraModelStrength', type: 'number', step: '0.05' },
+        { key: 'strength_clip', label: 'wsLoraClipStrength', type: 'number', step: '0.05' },
+      ] },
+      { test: /saveimage|previewimage/i, fields: [{ key: 'filename_prefix', label: 'wsFilenamePrefix', type: 'text' }] },
+    ]
+    const isScalarInput = (v) => typeof v === 'number' || typeof v === 'string' || typeof v === 'boolean'
+    /** 取节点的字段定义：命中 schema 用它，否则把任意标量输入都变成可编辑字段。 */
+    function editableFieldsOf(node) {
+      const inputs = node?.inputs
+      if (!inputs || typeof inputs !== 'object' || Array.isArray(inputs)) return []
+      const schema = EDITABLE_SCHEMAS.find((s) => s.test.test(node.class_type ?? ''))
+      let fields = schema
+        ? schema.fields.map((f) => ({ ...f, key: f.keyOf ? f.keyOf(inputs) : f.key }))
+        : Object.keys(inputs).filter((k) => isScalarInput(inputs[k])).map((k) => ({
+            key: k, label: k, type: typeof inputs[k] === 'number' ? 'number'
+              : (typeof inputs[k] === 'boolean' ? 'bool' : 'text'),
+          }))
+      return fields.filter((f) => f.key in inputs)
+    }
+    /** 字段下拉选项：后端快照真实值优先，当前值与内置兜底补位，避免选中丢失。 */
+    function fieldOptions(field, sources, current) {
+      if (field.type !== 'enum') return []
+      const list = Array.isArray(sources?.[field.source]) ? [...sources[field.source]]
+        : (Array.isArray(field.fallback) ? [...field.fallback] : [])
+      const value = current === undefined || current === null ? '' : String(current)
+      if (value && !list.includes(value)) list.unshift(value)
+      return list.length ? list : [value]
+    }
 
     /** 具体节点 → 用途说明的文案键；未命中则按类别兜底。 */
     const WS_NODE_HELP = [
@@ -1337,7 +1798,7 @@ window.__ModuleLoader__.load({
     }
 
     /** 节点图：分层布局 + 类别配色 + 箭头连线 + 输入/输出端口，零外部依赖。 */
-    function GraphCanvas({ graph, t, highlight }) {
+    function GraphCanvas({ graph, t, highlight, selectedNodeId, onSelectNode }) {
       const { ids, pos, links, maxRows } = React.useMemo(() => buildGraphLayout(graph), [graph])
       const nodeW = 184
       const colGap = 92
@@ -1383,6 +1844,8 @@ window.__ModuleLoader__.load({
           const inputs = node?.inputs ?? {}
           const kind = kindOf(node?.class_type)
           const help = helpOf(node?.class_type, t)
+          const selectable = editableFieldsOf(node).length > 0
+          const selected = !!selectable && String(selectedNodeId ?? '') === id
           const kvs = Object.entries(inputs)
             .filter(([, v]) => !Array.isArray(v) || typeof v[0] !== 'string')
             .slice(0, 3)
@@ -1393,7 +1856,15 @@ window.__ModuleLoader__.load({
             'data-ws-kind': kind.id,
             'data-ws-hl': highlight === kind.id ? '' : undefined,
             'data-ws-dim': highlight && highlight !== kind.id ? '' : undefined,
-            title: `${node?.class_type ?? '?'} — ${help}`,
+            'data-ws-selectable': selectable ? '' : undefined,
+            'data-ws-selected': selected ? '' : undefined,
+            role: selectable ? 'button' : undefined,
+            tabIndex: selectable ? 0 : undefined,
+            title: selectable ? `${node?.class_type ?? '?'} — ${t('wsSelectEditNodeHint')}` : `${node?.class_type ?? '?'} — ${help}`,
+            onClick: selectable ? () => onSelectNode?.(selected ? null : id) : undefined,
+            onKeyDown: selectable ? (e) => {
+              if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onSelectNode?.(selected ? null : id) }
+            } : undefined,
             style: { left: p.col * cellW, top: p.row * cellH, width: nodeW, '--ws-node-color': kind.color },
           },
             h('div', { 'data-ws-node-head': '', title: node?.class_type ?? '' },
@@ -1428,86 +1899,39 @@ window.__ModuleLoader__.load({
             t(k.label))))
     }
 
-    /** 参数编辑器：改完点「改参重提交」，POST 给宿主写回图并排队。 */
-    function ParamEditor({ record, t, onSubmit, submitting, samplers, schedulers, loras }) {
-      const initial = record?.params ?? {}
-      // 下拉选项：优先用后端给的 object_info 枚举，空/离线时用内置兜底；
-      // 当前工作流用的值若不在列表里（冷门采样器），补进去以免选中丢失。
-      const withCurrent = (list, current) => {
-        const out = Array.isArray(list) && list.length ? [...list] : []
-        if (current && !out.includes(current)) out.unshift(current)
-        return out.length ? out : [current || '']
-      }
-      const samplerOptions = withCurrent(samplers, initial.sampler || 'euler')
-      const schedulerOptions = withCurrent(schedulers, initial.scheduler || 'simple')
+    // LoRA 草稿提到视图层：增删走 params → rebuildLoraChain，与节点 edits 一起在「一并提交」落库。
+    const loraListOf = (params) => (Array.isArray(params?.lora) ? params.lora : []).map((l) => ({
+      id: l?.id ?? '',
+      name: l?.name ?? '',
+      strengthModel: l?.strengthModel ?? 1,
+      strengthClip: l?.strengthClip ?? 1,
+    }))
+    const normalizedLoraList = (list) => list.map((it) => ({
+      id: it.id, name: it.name,
+      strengthModel: Number(it.strengthModel), strengthClip: Number(it.strengthClip),
+    }))
+
+    /**
+     * LoRA 列表编辑器：挂在「节点参数」面板底部。列表是受控草稿，
+     * 改动与节点参数改参一起由「一并提交」落库，不再单独提交。
+     */
+    function LoraEditor({ t, loras, loraList, onLoraChange }) {
       const loraOptions = Array.isArray(loras) ? loras : []
-      // 把 record 里的 LoRA 变成可编辑列表（保留 id / 强度）
-      const loraListOf = (p) => (Array.isArray(p?.lora) ? p.lora : []).map((l) => ({
-        id: l?.id ?? '',
-        name: l?.name ?? '',
-        strengthModel: l?.strengthModel ?? 1,
-        strengthClip: l?.strengthClip ?? 1,
-      }))
-      const [draft, setDraft] = React.useState({
-        prompt: initial.prompt ?? '',
-        negative: initial.negative ?? '',
-        width: initial.width > 0 ? initial.width : 1024,
-        height: initial.height > 0 ? initial.height : 1024,
-        steps: initial.steps > 0 ? initial.steps : 30,
-        cfg: initial.cfg ?? 4.9,
-        seed: initial.seed ?? 0,
-        sampler: initial.sampler ?? 'euler',
-        scheduler: initial.scheduler ?? 'simple',
-        loraList: loraListOf(initial),
-      })
-      React.useEffect(() => {
-        const p = record?.params ?? {}
-        setDraft({
-          prompt: p.prompt ?? '', negative: p.negative ?? '',
-          width: p.width > 0 ? p.width : 1024, height: p.height > 0 ? p.height : 1024,
-          steps: p.steps > 0 ? p.steps : 30, cfg: p.cfg > 0 ? p.cfg : 4.9, seed: p.seed ?? 0,
-          sampler: p.sampler ?? 'euler', scheduler: p.scheduler ?? 'simple',
-          loraList: loraListOf(p),
-        })
-      }, [record])
-
-      const field = (key, label, opts = {}) => h('label', { 'data-ws-field': '' },
-        h('span', { 'data-ws-label': '' }, label),
-        opts.options
-          ? h('select', {
-              'data-comfy-input': '', 'data-ws-select': '',
-              value: draft[key] ?? '',
-              onChange: (e) => setDraft((d) => ({ ...d, [key]: e.target.value })),
-            }, ...opts.options.map((v) => h('option', { key: v, value: v }, v)))
-          : h('input', {
-              'data-comfy-input': '',
-              type: opts.numeric ? 'number' : 'text',
-              value: draft[key] ?? '',
-              onChange: (e) => setDraft((d) => ({ ...d, [key]: e.target.value })),
-            }))
-
-      const setLora = (index, patch) => setDraft((d) => ({
-        ...d, loraList: d.loraList.map((it, i) => (i === index ? { ...it, ...patch } : it)),
-      }))
-      const addLora = () => setDraft((d) => ({
-        ...d,
-        loraList: [...d.loraList, {
-          id: '', name: loraOptions[0] ?? '', strengthModel: 1, strengthClip: 1,
-        }],
-      }))
-      const delLora = (index) => setDraft((d) => ({
-        ...d, loraList: d.loraList.filter((_, i) => i !== index),
-      }))
-      // 新增的 LoRA 没 id；已有 LoRA 下拉里没有它的名字时补进去，避免选中丢失
+      const setLora = (index, patch) => onLoraChange(loraList.map((it, i) => (i === index ? { ...it, ...patch } : it)))
+      const addLora = () => onLoraChange([...loraList, {
+        id: '', name: loraOptions[0] ?? '', strengthModel: 1, strengthClip: 1,
+      }])
+      const delLora = (index) => onLoraChange(loraList.filter((_, i) => i !== index))
+      // 已有 LoRA 的名字若不在本机清单里（换了机器 / 文件被挪走），补进下拉，避免选中丢失
       const loraOptionsFor = (value) => value && !loraOptions.includes(value) ? [value, ...loraOptions] : loraOptions
 
-      const loraEditor = h('div', { 'data-ws-lora-editor': '' },
+      return h('div', { 'data-ws-lora-editor': '' },
         h('div', { 'data-ws-h': '' }, t('wsLora')),
-        (draft.loraList ?? []).length === 0
+        loraList.length === 0
           ? h('div', { 'data-ws-muted': '' }, t('wsLoraNone'))
-          : h('div', { 'data-ws-lora-list': '' }, ...(draft.loraList ?? []).map((item, i) =>
+          : h('div', { 'data-ws-lora-list': '' }, ...loraList.map((item, i) =>
             h('div', { key: i, 'data-ws-lora-row': '' },
-              h('label', { 'data-ws-field': '', 'data-ws-wide': '' },
+              h('label', { 'data-ws-field': '', 'data-ws-lora-pick': '' },
                 h('span', { 'data-ws-label': '' }, `${t('wsLora')} ${i + 1}`),
                 h('select', {
                   'data-comfy-input': '', 'data-ws-select': '',
@@ -1516,14 +1940,14 @@ window.__ModuleLoader__.load({
                 },
                   h('option', { value: '' }, t('wsLoraPick')),
                   ...loraOptionsFor(item.name).map((v) => h('option', { key: v, value: v }, v)))),
-              h('label', { 'data-ws-field': '' },
+              h('label', { 'data-ws-field': '', 'data-ws-lora-sm': '' },
                 h('span', { 'data-ws-label': '' }, t('wsLoraModelStrength')),
                 h('input', {
                   'data-comfy-input': '', type: 'number', step: '0.05', min: '0', max: '2',
                   value: item.strengthModel ?? 1,
                   onChange: (e) => setLora(i, { strengthModel: e.target.value }),
                 })),
-              h('label', { 'data-ws-field': '' },
+              h('label', { 'data-ws-field': '', 'data-ws-lora-sc': '' },
                 h('span', { 'data-ws-label': '' }, t('wsLoraClipStrength')),
                 h('input', {
                   'data-comfy-input': '', type: 'number', step: '0.05', min: '0', max: '2',
@@ -1539,53 +1963,136 @@ window.__ModuleLoader__.load({
           'data-comfy-chip': '', type: 'button', 'data-ws-lora-add': '',
           onClick: addLora,
         }, t('wsLoraAdd')))
+    }
+
+    /** k124 扩展：选中任意可改参节点 → 按 schema 渲染字段 → 暂存修改；多个节点都调完后一并提交。 */
+    function NodeEditor({ record, selectedNodeId, t, stagedEdits, onStage, onClearStaged, onSubmitAll, submitting, sources, loras, loraList, onLoraChange }) {
+      const graph = record?.graph
+      const entries = Object.entries(graph ?? {})
+      const selectedEntry = entries.find(([id]) => id === String(selectedNodeId ?? ''))
+      const fields = selectedEntry ? editableFieldsOf(selectedEntry[1]) : []
+      const stagedOf = (id) => stagedEdits?.[id]
+      const initialOf = (entry) => {
+        if (!entry) return {}
+        const [id, node] = entry
+        const staged = stagedOf(id)
+        return Object.fromEntries(editableFieldsOf(node).map((f) => [
+          f.key,
+          staged && f.key in staged ? staged[f.key] : (node.inputs?.[f.key] ?? ''),
+        ]))
+      }
+      const [draft, setDraft] = React.useState(() => initialOf(selectedEntry))
+      const stagedKey = selectedEntry ? JSON.stringify(stagedOf(selectedEntry[0]) ?? null) : ''
+      React.useEffect(() => {
+        setDraft(initialOf(Object.entries(graph ?? {}).find(([id]) => id === String(selectedNodeId ?? ''))))
+      }, [selectedNodeId, graph, stagedKey])
+      const dirty = selectedEntry ? fields.some((f) => {
+        const s = stagedOf(selectedEntry[0])
+        const v = s && f.key in s ? s[f.key] : (selectedEntry[1].inputs?.[f.key] ?? '')
+        return String(draft[f.key] ?? '') !== String(v ?? '')
+      }) : false
+
+      const stagedCount = Object.keys(stagedEdits ?? {}).length
+      // loraList 只放本次新增，行数即 LoRA 改动项
+      const loraDirtyCount = loraList?.length ?? 0
+      const totalDirty = stagedCount + loraDirtyCount
+      const editableCount = entries.filter(([, n]) => editableFieldsOf(n).length > 0).length
+      // LoRA 编辑器固定挂在「节点参数」面板底部（无论是否选中节点都在），
+      // 这样加 LoRA 与改节点参数同屏，不用另外一列。
+      const loraBlock = h(LoraEditor, { t, loras, loraList, onLoraChange })
+      const submitBar = h('div', { 'data-ws-actions': '' },
+        totalDirty
+          ? h('button', {
+            'data-comfy-btn': '', 'data-clear': '', type: 'button', disabled: submitting,
+            onClick: onClearStaged,
+          }, t('wsClearStaged'))
+          : null,
+        h('button', {
+          'data-comfy-btn': '', 'data-primary': '', type: 'button', disabled: submitting || !totalDirty,
+          onClick: onSubmitAll,
+        }, interp(t('wsSubmitAll'), { n: totalDirty })))
+      const dirtyNote = totalDirty
+        ? h('div', { 'data-ws-staged-note': '' }, interp(t('wsStagedHint'), { n: totalDirty }))
+        : null
+
+      if (!editableCount) return h('div', { 'data-ws-params': '' },
+        h('div', { 'data-ws-h': '' }, t('wsNodeParams')),
+        h('div', { 'data-ws-muted': '' }, t('wsNoEditableNodes')),
+        submitBar, dirtyNote, loraBlock)
+
+      const setField = (key, value) => setDraft((d) => ({ ...d, [key]: value }))
+      const buildEdited = () => {
+        const edited = {}
+        for (const f of fields) {
+          let v = draft[f.key]
+          if (f.type === 'number') v = Number(v)
+          else if (f.type === 'bool') {
+            const raw = selectedEntry[1].inputs?.[f.key]
+            v = typeof raw === 'string' ? String(v) : (v === true || v === 'true')
+          }
+          edited[f.key] = v
+        }
+        return edited
+      }
+      const actionBar = h('div', { 'data-ws-actions': '' },
+        selectedEntry && fields.length
+          ? h('button', {
+            'data-comfy-btn': '', type: 'button', disabled: submitting || !graph || !dirty,
+            onClick: () => onStage(selectedEntry[0], buildEdited()),
+          }, t('wsStageEdit'))
+          : null)
+
+      if (!selectedEntry || !fields.length) return h('div', { 'data-ws-params': '' },
+        h('div', { 'data-ws-h': '' }, t('wsNodeParams')),
+        h('div', { 'data-ws-muted': '' }, stagedCount ? t('wsStagedHintPick') : t('wsPickEditNode')),
+        stagedCount ? h('div', { 'data-ws-staged-list': '' },
+          ...Object.keys(stagedEdits).map((id) => h('span', { key: id, 'data-ws-staged-chip': '' }, `#${id}`))) : null,
+        actionBar, submitBar, dirtyNote, loraBlock)
+
+      const control = (f) => {
+        const value = draft[f.key] ?? ''
+        if (f.type === 'enum') {
+          const options = fieldOptions(f, sources, selectedEntry[1].inputs?.[f.key])
+          return h('select', {
+            'data-comfy-input': '', 'data-ws-select': '',
+            value: String(value), onChange: (e) => setField(f.key, e.target.value),
+          }, ...options.map((v) => h('option', { key: v, value: v }, v)))
+        }
+        if (f.type === 'bool') {
+          // ComfyUI 的 enable/disable 是字符串开关，布尔节点才是 true/false；保留原值域
+          const raw = selectedEntry[1].inputs?.[f.key]
+          const strSwitch = typeof raw === 'string'
+          const opts = strSwitch ? ['enable', 'disable'] : ['true', 'false']
+          const cur = strSwitch ? (value === 'enable' ? 'enable' : 'disable')
+            : (value === true || value === 'true' ? 'true' : 'false')
+          return h('select', {
+            'data-comfy-input': '', 'data-ws-select': '',
+            value: cur, onChange: (e) => setField(f.key, e.target.value),
+          }, ...opts.map((v) => h('option', { key: v, value: v }, v)))
+        }
+        if (f.type === 'textarea') {
+          return h('textarea', {
+            'data-comfy-input': '', 'data-ws-textarea': '', rows: 3,
+            value: value, onChange: (e) => setField(f.key, e.target.value),
+          })
+        }
+        return h('input', {
+          'data-comfy-input': '', type: f.type === 'number' ? 'number' : 'text',
+          step: f.step ?? undefined,
+          value: value, onChange: (e) => setField(f.key, e.target.value),
+        })
+      }
 
       return h('div', { 'data-ws-params': '' },
-        h('div', { 'data-ws-h': '' }, t('wsParams')),
-        h('label', { 'data-ws-field': '', 'data-ws-wide': '' },
-          h('span', { 'data-ws-label': '' }, t('wsPrompt')),
-          h('textarea', {
-            'data-comfy-input': '',
-            'data-ws-textarea': '',
-            rows: 3,
-            value: draft.prompt,
-            onChange: (e) => setDraft((d) => ({ ...d, prompt: e.target.value })),
-          })),
-        h('label', { 'data-ws-field': '', 'data-ws-wide': '' },
-          h('span', { 'data-ws-label': '' }, t('wsNegative')),
-          h('textarea', {
-            'data-comfy-input': '',
-            'data-ws-textarea': '',
-            rows: 2,
-            value: draft.negative,
-            onChange: (e) => setDraft((d) => ({ ...d, negative: e.target.value })),
-          })),
+        h('div', { 'data-ws-h': '' }, t('wsNodeParams')),
+        h('div', { 'data-ws-note': '' }, interp(t('wsSelectedNode'), {
+          id: selectedEntry[0], type: selectedEntry[1]?.class_type ?? '?',
+        })),
         h('div', { 'data-ws-grid': '' },
-          field('width', t('wsWidth'), { numeric: true }),
-          field('height', t('wsHeight'), { numeric: true }),
-          field('steps', t('wsSteps'), { numeric: true }),
-          field('cfg', t('wsCfg'), { numeric: true }),
-          field('seed', t('wsSeed'), { numeric: true }),
-          field('sampler', t('wsSampler'), { options: samplerOptions }),
-          field('scheduler', t('wsScheduler'), { options: schedulerOptions })),
-        loraEditor,
-        h('button', {
-          'data-comfy-btn': '', type: 'button',
-          disabled: submitting || !record?.graph,
-          onClick: () => onSubmit({
-            graph: record.graph,
-            params: {
-              ...draft,
-              width: Number(draft.width), height: Number(draft.height),
-              steps: Number(draft.steps), cfg: Number(draft.cfg), seed: Number(draft.seed),
-              lora: (draft.loraList ?? []).map((it) => ({
-                id: it.id, name: it.name,
-                strengthModel: Number(it.strengthModel), strengthClip: Number(it.strengthClip),
-              })),
-            },
-            title: record.title ?? '',
-          }),
-        }, submitting ? t('wsSubmitting') : t('wsResubmit')))
+          ...fields.map((f) => h('label', { key: f.key, 'data-ws-field': '' },
+            h('span', { 'data-ws-label': '' }, t(f.label)),
+            control(f)))),
+        actionBar, submitBar, dirtyNote, loraBlock)
     }
 
     const imageKey = (img) => `${img?.type ?? 'output'}|${img?.subfolder ?? ''}|${img?.filename ?? ''}`
@@ -1690,11 +2197,21 @@ window.__ModuleLoader__.load({
         }
         return map
       }, [generated])
+      // prompt_id → job（含后端算好的 duration）：运行/排队行本身没时间字段，靠它补上。
+      const jobOf = React.useMemo(() => {
+        const map = new Map()
+        for (const job of jobs) {
+          const id = String(job?.id ?? job?.prompt_id ?? '')
+          if (id) map.set(id, job)
+        }
+        return map
+      }, [jobs])
 
       const row = (item, index) => {
         const meta = queueMeta(item)
         const summary = graphSummary(meta.graph)
         const image = meta.promptId ? fileOf.get(meta.promptId) : null
+        const job = meta.promptId ? jobOf.get(meta.promptId) : null
         const nodeCount = meta.graph ? Object.keys(meta.graph).length : 0
         const label = meta.promptId ? meta.promptId.slice(0, 8) : t('wsQUnknown')
         return h('div', { key: meta.promptId || index, 'data-ws-queue-item': '' },
@@ -1712,7 +2229,8 @@ window.__ModuleLoader__.load({
               nodeCount ? h('span', { 'data-ws-queue-tag': '' }, interp(t('wsQNodes'), { n: nodeCount })) : null,
               meta.status ? h('span', { 'data-ws-queue-tag': '' }, meta.status) : null,
               summary.size ? h('span', { 'data-ws-queue-tag': '' }, summary.size) : null,
-              summary.steps ? h('span', { 'data-ws-queue-tag': '' }, `${t('wsSteps')} ${summary.steps}`) : null),
+              summary.steps ? h('span', { 'data-ws-queue-tag': '' }, `${t('wsSteps')} ${summary.steps}`) : null,
+              job?.duration ? h('span', { 'data-ws-queue-tag': '' }, `${job.durationLive ? t('wsQElapsed') : t('wsQDuration')} ${job.duration}`) : null),
             h('div', { 'data-ws-queue-prompt': '', title: summary.prompt || '' },
               summary.prompt ? summary.prompt.slice(0, 120) : t('wsQNoPrompt'))),
           h('div', { 'data-ws-queue-acts': '' },
@@ -1730,11 +2248,14 @@ window.__ModuleLoader__.load({
       /** 「最近完成」的行：索引记录（带图 + 参数）优先，纯 job 只显示 id 与状态。 */
       const recordRow = (entry, index) => {
         const rec = entry.kind === 'record' ? entry.record : null
-        const job = entry.kind === 'job' ? entry.job : null
+        let job = entry.kind === 'job' ? entry.job : null
         const promptId = String(rec?.promptId ?? job?.id ?? job?.prompt_id ?? '')
         const image = rec && Array.isArray(rec.files) && rec.files.length
           ? rec.files[0]
           : (Array.isArray(job?.images) && job.images.length ? job.images[0] : null)
+        // 耗时优先用记录自带值（后端已从 history 回填），否则从关联 job 取。
+        if (rec && !job) job = promptId ? jobOf.get(promptId) : null
+        const duration = rec?.duration || job?.duration || ''
         const params = rec?.params ?? {}
         const nodeCount = rec?.graph ? Object.keys(rec.graph).length : 0
         const label = promptId ? promptId.slice(0, 8) : t('wsQUnknown')
@@ -1754,6 +2275,7 @@ window.__ModuleLoader__.load({
               nodeCount ? h('span', { 'data-ws-queue-tag': '' }, interp(t('wsQNodes'), { n: nodeCount })) : null,
               params.width && params.height ? h('span', { 'data-ws-queue-tag': '' }, `${params.width}×${params.height}`) : null,
               params.steps ? h('span', { 'data-ws-queue-tag': '' }, `${t('wsSteps')} ${params.steps}`) : null,
+              duration ? h('span', { 'data-ws-queue-tag': '' }, `${t('wsQDuration')} ${duration}`) : null,
               params.model ? h('span', { 'data-ws-queue-tag': '' }, String(params.model).slice(0, 24)) : null),
             h('div', { 'data-ws-queue-prompt': '', title: promptText },
               promptText ? promptText.slice(0, 120) : t('wsQNoPrompt'))),
@@ -1826,14 +2348,23 @@ window.__ModuleLoader__.load({
       const [lookup, setLookup] = React.useState({ loading: false, reason: '', source: '' })
       const [enlarged, setEnlarged] = React.useState(null)
       const [highlight, setHighlight] = React.useState(null)
+      const [selectedNodeId, setSelectedNodeId] = React.useState('')
+      const [stagedEdits, setStagedEdits] = React.useState({})
+      // LoRA 草稿：只放本次新增的（不显示工作流里已有的）；提交时与已有 LoRA 合并落库
+      const [loraDraft, setLoraDraft] = React.useState([])
       const [submitting, setSubmitting] = React.useState(false)
       const [submitMsg, setSubmitMsg] = React.useState('')
       const [deleteMsg, setDeleteMsg] = React.useState('')
       const [deleting, setDeleting] = React.useState(() => new Set())
       const alive = React.useRef(true)
       React.useEffect(() => () => { alive.current = false }, [])
-      // 切换工作流时清掉图例高亮，免得新图没有该类节点却整片变暗
-      React.useEffect(() => { setHighlight(null) }, [selected])
+      // 切换工作流时清掉图例高亮、节点选中和暂存修改；LoRA 草稿清空（只记本次新增）
+      React.useEffect(() => {
+        setHighlight(null)
+        setSelectedNodeId('')
+        setStagedEdits({})
+        setLoraDraft([])
+      }, [selected])
 
       const refresh = React.useCallback(async () => {
         setLoading(true)
@@ -1852,6 +2383,13 @@ window.__ModuleLoader__.load({
       }, [])
 
       React.useEffect(() => { refresh() }, [refresh])
+
+      // 队列页每 5s 轻量刷新一次：让运行中任务的「已用时」持续前进、完成后定格。
+      React.useEffect(() => {
+        if (tab !== 'queue') return undefined
+        const timer = setInterval(() => { if (alive.current) refresh() }, 5000)
+        return () => clearInterval(timer)
+      }, [tab, refresh])
 
       // 默认选中最近一次生成记录的工作流
       React.useEffect(() => {
@@ -1892,19 +2430,44 @@ window.__ModuleLoader__.load({
         }
       }, [])
 
-      const resubmit = React.useCallback(async (payload) => {
+      const stageEdit = React.useCallback((nodeId, edited) => {
+        setStagedEdits((prev) => ({ ...prev, [nodeId]: edited }))
+        setSubmitMsg('')
+      }, [])
+
+      const clearStaged = React.useCallback(() => {
+        setStagedEdits({})
+        setLoraDraft([])
+        setSubmitMsg('')
+      }, [])
+
+      // 「一并提交」把节点 edits 与新增 LoRA 写进同一次 POST。
+      // LoRA 列表只显示本次新增，提交时把工作流里已有的 LoRA 拼回去，
+      // 否则 applyWorkflowParams → rebuildLoraChain 会把原有 LoRA 链删掉。
+      const submitAll = React.useCallback(async () => {
+        if (!selected?.graph || (!Object.keys(stagedEdits).length && !loraDraft.length)) return
         setSubmitting(true)
         setSubmitMsg('')
         try {
+          const body = {
+            graph: selected.graph,
+            edits: Object.keys(stagedEdits).length ? stagedEdits : undefined,
+            title: selected.title ?? '',
+          }
+          if (loraDraft.length) {
+            body.params = { lora: normalizedLoraList([...loraListOf(selected.params), ...loraDraft]) }
+          }
           const res = await hostFetch(WORKSPACE_API.submit, {
             method: 'POST',
             headers: { 'content-type': 'application/json' },
-            body: JSON.stringify(payload),
+            body: JSON.stringify(body),
           })
           const data = await res.json()
           if (!alive.current) return
           if (data?.ok) {
             setSubmitMsg(interp(t('wsSubmitted'), { id: data.promptId }))
+            setStagedEdits({})
+            setLoraDraft([])
             refresh()
           } else {
             setSubmitMsg(data?.reason ?? '提交失败')
@@ -1914,7 +2477,7 @@ window.__ModuleLoader__.load({
         } finally {
           if (alive.current) setSubmitting(false)
         }
-      }, [refresh, t])
+      }, [selected, stagedEdits, loraDraft, refresh, t])
 
       const deleteImage = React.useCallback(async (image) => {
         if (!image?.filename) return
@@ -1978,7 +2541,9 @@ window.__ModuleLoader__.load({
                       n: Object.keys(selected.graph).length,
                       m: buildGraphLayout(selected.graph).links.length,
                     })),
-                    h('div', { 'data-ws-graph-scroll': '' }, h(GraphCanvas, { graph: selected.graph, t, highlight })),
+                    h('div', { 'data-ws-graph-scroll': '' }, h(GraphCanvas, {
+                      graph: selected.graph, t, highlight, selectedNodeId, onSelectNode: setSelectedNodeId,
+                    })),
                     h(GraphLegend, { graph: selected.graph, t, highlight, onHighlight: setHighlight })),
                   h('div', { 'data-ws-picker': '' },
                     (snapshot?.generated ?? []).length === 0
@@ -2008,11 +2573,23 @@ window.__ModuleLoader__.load({
                             h('div', { 'data-ws-pick-prompt': '', title: promptText },
                               promptText ? promptText.slice(0, 140) : t('wsQNoPrompt'))))
                       })))),
-                h(ParamEditor, {
-                  record: selected, t, onSubmit: resubmit, submitting,
-                  samplers: snapshot?.samplers?.length ? snapshot.samplers : FALLBACK_SAMPLERS,
-                  schedulers: snapshot?.schedulers?.length ? snapshot.schedulers : FALLBACK_SCHEDULERS,
-                  loras: snapshot?.loras ?? [],
+                h(NodeEditor, {
+                  record: selected, selectedNodeId, t,
+                  stagedEdits, onStage: stageEdit, onClearStaged: clearStaged, onSubmitAll: submitAll, submitting,
+                  // LoRA 编辑器只显示本次新增；增删走 params → rebuildLoraChain
+                  loras: snapshot?.modelFolders?.loras ?? snapshot?.loras,
+                  loraList: loraDraft,
+                  onLoraChange: setLoraDraft,
+                  sources: {
+                    samplers: snapshot?.samplers?.length ? snapshot.samplers : FALLBACK_SAMPLERS,
+                    schedulers: snapshot?.schedulers?.length ? snapshot.schedulers : FALLBACK_SCHEDULERS,
+                    clipTypes: snapshot?.clipTypes,
+                    checkpoints: snapshot?.modelFolders?.checkpoints,
+                    diffusion_models: snapshot?.modelFolders?.diffusion_models,
+                    vae: snapshot?.modelFolders?.vae,
+                    text_encoders: snapshot?.modelFolders?.text_encoders,
+                    loras: snapshot?.modelFolders?.loras ?? snapshot?.loras,
+                  },
                 }))
             : h('div', { 'data-comfy-msg': '' }, t('wsSelectWorkflow')))
           : null,

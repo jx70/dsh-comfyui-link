@@ -3,6 +3,43 @@
 All notable changes to this project are documented here.
 格式按 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号按 [SemVer](https://semver.org/lang/zh-CN/)。
 
+## [Unreleased]
+
+### 新增（生图模型：按会话独立）
+
+- **绘图模式的生图模型选择改为按会话独立（k129）**：此前这个选择挂在会话态上、但语义含糊（设置页还有一个全局默认），换个会话就得重选、也说不清到底用哪个。现在规则只有一条 —— **每个会话各选各的，选的那份只属于那个会话**；新建会话一律从「自动（默认模型）」开始，没有全局默认值，也没有「设为全局」的入口。
+- **`lib/draw-scope-store.mjs` 保存每个会话的选择**：存在 `<DSH_HOME>/comfyui-link/draw-scope.json`（一条会话一项，按 `updatedAt` 裁到 200 条；写盘串行 + 临时文件 rename 原子替换；文件缺失/损坏一律当空表）。
+- **`draw` 配置段删掉 `unet` 字段**：schema 里不再有全局默认，设置页也不再渲染「生图模型（全局默认）」卡片（`EDITABLE` 从 9 项降到 8 项）。profile 里残留的旧 `draw.unet` 会被 schemastery 原样透传，但插件不读它。
+- **优先级收敛到一个判定点**：`resolveDrawModel({sessionUnet, argUnet})` 两级 —— **本会话选的 > `comfy_run` 传的 `unet` > 文件夹里第一个**。`comfy_run` 与 `comfy_review`（重画）都走它，不再各自调 `preferModel`（后者保留导出、行为不变，老调用点仍可用）。
+- **`comfy_models` 按会话说**：`describeDrawConfig(features, index, scopeUnet)` 只报两种状态 —— 「生图模型：X（本会话选的）」和「生图模型：自动（会用 Y；本会话还没选过，可以在输入框左侧的绘图控件里选）」，不再提全局默认。
+- **新增路由 `/api/comfyui/draw-scope`（GET / POST）**：按 `sessionId` 读/写会话选择；缺 id 或 id 不合法一律 400 并说明原因，写失败 500 带原始信息。它只碰会话表，没有任何回写 settings 的路径。
+- **控件文案同步**：下拉第一项由「跟随全局（xxx）」改回「自动（默认模型）」，`drawFollowGlobal` / `drawFollowGlobalAuto` / `drawGlobalSection` 等 6 个 i18n 键（中英各一份）删除。
+
+### 修复（绘图控件点击延迟 / 连点丢状态）
+
+- **LoRA 开关与生图模型下拉要等一个后端往返才变色（k134）**：这两个控件此前完全依赖 `useForm(form)` 的快照渲染，点一下只是 `form.mutate(...)`，而 mutate 是「串行队列 + 远端往返」，快照要等 response 回来才由 mirror 更新，于是点击到视觉反馈被一个 RTT 拖住。新增 `createDrawWriter`（`client.js` 的 draw-writer region）：`set()` 立刻返回新视图驱动渲染，落盘在后台串行 flush。
+- **快速连点基于旧值重复 set**：旧实现 `onClick: () => setDraw('lora', !lora)` 里的 `lora` 取自快照，连点会拿同一份旧值反复算。现在即时真值来自 writer 视图，同一 key 连续点击只保留最后一个目标值（pending 合并），不会堆积请求也不会丢最后状态。
+- **写失败静默吞掉**：旧的 `.catch(() => {})` 换成失败回滚 + 提示。写失败（抛错或 `mutate` resolve(false)）时覆盖丢弃、UI 立刻回到服务端真值，控件右侧出现可点击清除的 `!` 角标，全文在 `title` 里；队列继续处理下一个目标，不卡死。
+- **失败期间用户又改主意**：以排队中的新目标为准继续写，不把新目标一起回滚。
+
+### 修复（k142 — LoRA 开关按会话独立，不是全局设置）
+
+- **LoRA 开关从全局配置改为会话级**：此前 `draw.lora` 挂在全局 volatile 配置上，A 会话关掉会连坐 B 会话。现在与生图模型（k129）一样存 `<DSH_HOME>/comfyui-link/draw-scope.json` 的 `sessions[sessionId]` 下，写路由 `POST /api/comfyui/draw-scope` 的 `{lora:boolean}`，**没有全局键、没有「设为全局」入口**。新会话默认**开**（`DEFAULT_SCOPE_LORA = true`）。
+- **唯一判定入口 `loraAllowedFor(exec)`**（`index.js`）：只在本会话 `lora === false` 时拦 `comfy_run` / `comfy_review` 的 `lora` 参数；拿不到 session id 或读失败都落回默认「开」，不让附属偏好文件搞挂出图。profile 里残留的旧 `draw.lora:false` 不再被读。
+- **`comfy_models` 的「当前绘图配置」**报本会话的 LoRA 开关（`describeDrawConfig` 第四参数），不再读全局配置。系统提示 / 人格说明同步改成「模型与 LoRA 开关都按会话独立、新会话 LoRA 默认开」。
+- 客户端 `createDrawWriter` 的 LoRA 半边走 `saveDrawScope(sessionId,{lora})`，不再 `form.mutate(['draw','lora'])`；config schema 与设置页也不再声明这两个字段。
+
+### 测试
+
+- 新增 `test/draw-writer.test.mjs`（10 例）：直接求值 `client.js` 里 draw-writer region 的源码（不复制实现），覆盖点击即时回显、连点合并、模型连切、`resolve(false)` / 抛错回滚、失败后继续可写、确认后快照收口、写入串行（并发峰值恒为 1）、`detach` 后不再通知但仍发完、`clearError`。
+- `test/config.test.mjs` 增加 k134 守护断言：乐观写入器存在、旧的裸 `mutate(...).catch(() => {})` 已消失、渲染取值来自 writer 视图、错误文案与 `data-comfy-drawerr` 在、pending 合并与串行闸在。
+- 新增 `test/draw-scope-store.test.mjs`（10 例）：读写往返、`''` 清除覆盖、会话隔离、文件不存在、JSON 损坏/形状不对自愈、非法 sessionId 拒绝且不落盘、模型名 trim/NUL/超长、`maxScopes` 按 `updatedAt` 裁最旧、20 并发写串行且无 `.tmp` 残留。
+- `test/registration.test.mjs` 增加 `/api/comfyui/draw-scope` 用例：GET/POST 声明、缺 id 与非法 id 一律 400、会话 A/B 各存一份互不影响、空串清除覆盖、重启后仍读得回、盘上只有会话覆盖（没有全局项）。
+- `test/config.test.mjs` 增加 k129 守护断言：`resolveDrawModel` 两级与空值穿透、**传 `globalUnet` 不被采纳**、`preferModel` 行为回归、`draw` 默认值里没有 `unet`、`comfy_run`/`comfy_review` 都走 `drawModelFor`、draw-scope 路由体内不许出现 settings 写入、客户端存在 `DRAW_SCOPE_API` 但没有 `drawFollowGlobal` / `effectiveUnet` / `globalUnet` / `drawPromoteGlobal`。
+- `test/registration.test.mjs` 的 k129 两条用例改成「无全局默认」语义：会话 A 选 b 出图用 b、没选过的会话 B 落到文件夹第一个、本会话没选时工具参数才是第一顺位、清掉选择后回到自动。
+- k142 新增 / 改写：`test/draw-scope-store.test.mjs`（17 例，含 LoRA 会话隔离、A 关 / B 开关 / 切回 A 保持、空串清模型保留 lora:false、旧 k129 文件兼容、磁盘无全局键）、`test/registration.test.mjs`（draw-scope 路由 LoRA 隔离 / 重启 / 残留 profile 不生效、comfy_run LoRA 闸按会话）、`test/config.test.mjs`、`test/lora-docs.test.mjs`（describeDrawConfig 的 LoRA 参数）。
+- 本机 `npm test` 764 通过 / 0 失败 / 1 跳过（跳过项仍为无管理员权限无法创建符号链接）；`npm run smoke` 16 个工具全绿。
+
 ## [2.0.1] - 2026-12-05
 
 ### 修复（CI 符号链接 / Windows 路径）

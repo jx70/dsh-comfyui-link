@@ -50,10 +50,10 @@ const plugin = await import('../index.js')
 plugin.apply(fakeCtx, {
   baseUrl,
   img2img: { enabled: true },
-  // 绘图控件里的 LoRA 开关（对话栏那个），不是设置页开关
-  draw: { unet: '', lora: true },
   upscale: { enabled: true },
   review: { enabled: false },
+  // k129/k142：生图模型与 LoRA 开关都不在 config 里（按会话独立）。
+  // probe 的 exec 没带 session id，闸门按默认走：模型=自动、LoRA=开。
 })
 
 const agent = { options: { provider: 'probe', model: 'probe-vision' }, session: { requestHeader: () => ({ config: {} }) } }

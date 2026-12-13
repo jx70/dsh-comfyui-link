@@ -13,7 +13,7 @@ import test from 'node:test'
 import {
   ComfyError, MODEL_FOLDERS, buildImg2Img, buildTxt2Img, buildUpscale,
   collectImages, createClient, humanDuration, inferModelFamily, injectPrompt, normalizeGraph,
-  NO_FALLBACK_NOTE, pickCompatible, resolveModels, summarizeGraph,
+  NO_FALLBACK_NOTE, pickCompatible, resolveModels, rewritePrompt, summarizeGraph,
 } from '../lib/comfy.mjs'
 import { preferModel } from '../index.js'
 
@@ -556,4 +556,95 @@ test('strict：未指定模型（strict=true 但 unet 空）→ 仍走自动默�
   // 调用方即使误传 strict:true，只要没有指定 unet 就不该触发严格闸门
   const got = resolveModels(index, { strict: true })
   assert.equal(got.unet, 'd1')
+})
+
+// ============================================================================
+// rewritePrompt —— 改图 = 复用原工作流、只改提示词、重新生图（k126 核心）
+// ============================================================================
+
+test('rewritePrompt：CLIPTextEncode 图改正/负面 text，不动结构', () => {
+  const graph = buildTxt2Img({ ...MODELS, prompt: 'a cat', negative: 'blurry' })
+  const before = Object.keys(graph).length
+  const rw = rewritePrompt(graph, { prompt: 'a dog', negative: 'clean' })
+
+  // 只改提示词，不增删节点
+  assert.equal(Object.keys(graph).length, before)
+  assert.equal(graph[4].inputs.text, 'a dog')
+  assert.equal(graph[5].inputs.text, 'clean')
+  // 结构没动：连线、模型、采样参数原样保留
+  assert.deepEqual(graph[7].inputs.model, ['1', 0])
+  assert.deepEqual(graph[7].inputs.positive, ['4', 0])
+  assert.deepEqual(graph[7].inputs.negative, ['5', 0])
+  assert.equal(graph[7].inputs.denoise, 1)
+
+  // 返回值形状
+  assert.deepEqual(rw.positive, { nodeId: '4', field: 'text' })
+  assert.deepEqual(rw.negative, { nodeId: '5', field: 'text' })
+  assert.deepEqual(rw.changed, ['4.text', '5.text'])
+})
+
+test('rewritePrompt：qwen 编辑节点写 prompt/negative_prompt，不是 text', () => {
+  const graph = {
+    1: {
+      class_type: 'TextEncodeQwenImage21',
+      inputs: {
+        clip: ['2', 0],
+        prompt: 'old prompt',
+        negative_prompt: 'old negative',
+        vae: ['3', 0],
+        resolution: 1280,
+        images: { image_1: ['4', 0] },
+      },
+    },
+  }
+  const rw = rewritePrompt(graph, { prompt: '换成红色连衣裙', negative: '低画质' })
+
+  assert.equal(graph[1].inputs.prompt, '换成红色连衣裙')
+  assert.equal(graph[1].inputs.negative_prompt, '低画质')
+  assert.equal(graph[1].inputs.text, undefined)
+  // 其它字段原样保留
+  assert.equal(graph[1].inputs.resolution, 1280)
+  assert.deepEqual(graph[1].inputs.images, { image_1: ['4', 0] })
+
+  assert.deepEqual(rw.positive, { nodeId: '1', field: 'prompt' })
+  assert.deepEqual(rw.negative, { nodeId: '1', field: 'negative_prompt' })
+  assert.deepEqual(rw.changed, ['1.prompt', '1.negative_prompt'])
+})
+
+test('rewritePrompt：prompt 为空不改正面、negative 未传不改负面', () => {
+  const graph = buildTxt2Img({ ...MODELS, prompt: 'a cat', negative: 'blurry' })
+  const rw = rewritePrompt(graph, { prompt: '', negative: undefined })
+
+  assert.equal(graph[4].inputs.text, 'a cat') // 正面保留
+  assert.equal(graph[5].inputs.text, 'blurry') // 负面保留
+  assert.deepEqual(rw.changed, [])
+  assert.equal(rw.positive, null)
+  assert.equal(rw.negative, null)
+})
+
+test('rewritePrompt：qwen 编辑节点 prompt 为空时不改正面，负面仍可单改', () => {
+  const graph = {
+    1: {
+      class_type: 'TextEncodeQwenImageEditPlus',
+      inputs: { clip: ['2', 0], prompt: 'old', negative_prompt: 'old neg', vae: ['3', 0], images: { image_1: ['4', 0] } },
+    },
+  }
+  const rw = rewritePrompt(graph, { prompt: '', negative: 'new neg' })
+
+  assert.equal(graph[1].inputs.prompt, 'old') // 正面保留
+  assert.equal(graph[1].inputs.negative_prompt, 'new neg') // 负面改了
+  assert.deepEqual(rw.changed, ['1.negative_prompt'])
+  assert.equal(rw.positive, null)
+  assert.deepEqual(rw.negative, { nodeId: '1', field: 'negative_prompt' })
+})
+
+test('rewritePrompt：图里没有提示词节点 → positive=null，原样不动', () => {
+  const graph = {
+    1: { class_type: 'KSampler', inputs: { seed: 1, model: ['2', 0], positive: ['3', 0], negative: ['4', 0], latent_image: ['5', 0] } },
+    2: { class_type: 'UNETLoader', inputs: { unet_name: 'u.safetensors' } },
+  }
+  const rw = rewritePrompt(graph, { prompt: 'x', negative: 'y' })
+  assert.equal(rw.positive, null)
+  assert.equal(rw.negative, null)
+  assert.deepEqual(rw.changed, [])
 })

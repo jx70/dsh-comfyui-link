@@ -61,6 +61,8 @@ dsh plugin --profile web add link:/path/to/dsh-comfyui-link             # 本地
 
 在**绘图模式**的会话里说这些最省事（生图模型与 LoRA 开关就在输入框左侧）；别的模式也能用，只是要显式传 `unet`、LoRA 用不了。
 
+生图模型与 LoRA 开关都**按会话独立**（k129 / k142）：输入框左侧那两个控件的值只属于当前会话，换会话不继承、没有全局默认值、也没有「设为全局」入口。两者都存在 `<DSH_HOME>/comfyui-link/draw-scope.json`：生图模型新会话默认「自动（默认模型）」，LoRA 新会话默认**开**。优先级：本会话选的模型 > `comfy_run` 传的 `unet` > `diffusion_models` 里第一个。
+
 | 想要 | 说什么 | 走哪条 |
 | --- | --- | --- |
 | 出图 | 「画一张雨夜窗边的小机器人，暖色台灯，832×832，24 步」 | `comfy_run` → `comfy_result` |
@@ -84,6 +86,8 @@ DSH 设置 → ComfyUI 桥。改动先攒成草稿，点**保存**才写进 prof
 | 输出 | `dir` | 空 | 图片另存目录，留空只留 ComfyUI 自己的 output；只能点「选择」，没有输入框 |
 | LoRA 提示词 | `dir` | 空 | 提示词文档目录，留空一个文件都不读 |
 | | `maxChars` | 10000 | 一篇文档最多并入多少字（提示词字数不要超过 1 万） |
+
+生图模型不在设置页里：每个会话在输入框左侧自己选，存 `<DSH_HOME>/comfyui-link/draw-scope.json`，留空＝自动（`diffusion_models` 第一个）。
 
 开关默认全关是故意的：装上就能出一张图，其余按需开。`save_to` 逐次覆盖，同名文件自动加 `-1` / `-2` 后缀。
 

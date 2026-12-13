@@ -145,7 +145,7 @@ node --test test/lora-docs.test.mjs
 - **`probe-http`**：真起一个 `Request` 打 `DSH_BASE` 上的路由。这条探针的价值在于**证明路由真的在信任栅栏内部** —— 如果哪天误改成 `webServer.register`，带 cookie 也不会是 200，这条会立刻红。它还顺带用「GET 打 pick-directory 得 404、POST 坏 JSON 得 400、POST 不带 cookie 得 401」钉住 POST 路由的方法匹配与鉴权，全程不弹窗。
 - **`probe:bundle`**：抓 DSH 首页 HTML，从里面找出 comfyui 的 client bundle URL，下载回来断言 23 项标记：`ModelPicker`、`DrawBar`、`data-comfy-select`、`/api/comfyui/vision-models`、`/api/comfyui/draw-models`、`/api/comfyui/lora-docs`、`/api/comfyui/pick-directory`、`conversation.input.left`、`data-comfy-btn`、`outputDirHint`、`data-comfy-path`、`data-comfy-clear`、`data-comfy-pick`、`data-comfy-lora-docs`、`data-comfy-doc-count`、`drawGroupUnet`、`drawGroupCheckpoint`、`[data-comfy-mini] option`、`__DSH_TRANSPORT__`、`__DSH_DIRECTORY_PICKER__`、`data-comfy-sec-head`、`data-comfy-sub`、`data-comfy-savebar`，以及三件**必须已经消失**的东西 —— 设置页的 `loraHint`、输出目录手填框的 `data-comfy-inline`、字数预算框的 `data-comfy-budget`。它防的是「源码改了但浏览器加载的还是旧的」——客户端 bundle 有构建缓存，这条能立刻发现。
 - **`probe-http`**（续）：除三条原有路由外还打 `/api/comfyui/lora-docs` —— 带 cookie 200、不带 cookie 401，两者都必须成立；没配目录时正文是 `{ok:true,dir:'',count:0,promptish:0,docs:[]}`，即「一个文件都不读」这条边界在 HTTP 层也看得见；配了目录时会打印候选数、其中几篇像提示词，以及前几篇的 `rel` 路径。
-- **`probe-features`**：真出图。它会把 `index.js` import 两次（第二次带 `?off=<时间戳>` 绕开 ESM 缓存），一次全开关关着验拦截、一次开着验真跑（开的是 `draw:{unet:'',lora:true}`，即对话栏那颗胶囊的等价配置）。LoRA 段需要 `COMFY_LORA` 指定一个真实文件名，没设就跳过 —— 不能硬编码某个 LoRA 名，别人的机器上没有。
+- **`probe-features`**：真出图。它会把 `index.js` import 两次（第二次带 `?off=<时间戳>` 绕开 ESM 缓存），一次全开关关着验拦截、一次开着验真跑（生图模型与 LoRA 开关都不走 config，按会话独立；probe 的 exec 没带 session id，闸门按默认走：模型自动、LoRA 开）。LoRA 段需要 `COMFY_LORA` 指定一个真实文件名，没设就跳过 —— 不能硬编码某个 LoRA 名，别人的机器上没有。
 
 ## 环境变量
 
