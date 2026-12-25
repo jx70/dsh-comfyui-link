@@ -37,7 +37,7 @@ test('deriveOutputRoot：只认绝对路径，且 --output-directory 覆盖 --ba
   assert.equal(deriveOutputRoot({ system: { argv: ['main.py', '--disable-auto-launch'] } }), '')
   assert.equal(deriveOutputRoot({ system: { argv: ['python.exe', 'main.py'] } }), '')
   assert.equal(deriveOutputRoot({ system: { argv: ['/D/ComfyUI/main.py'] } }), join('/D/ComfyUI', 'output'))
-  assert.equal(deriveOutputRoot({ system: { argv: ['D:\\Comfy\\ComfyUI\\main.py'] } }), 'D:\\Comfy\\ComfyUI\\output')
+  assert.equal(deriveOutputRoot({ system: { argv: ['D:\\Comfy\\ComfyUI\\main.py'] } }), join('D:\\Comfy\\ComfyUI', 'output'))
   assert.equal(
     deriveOutputRoot({ system: { argv: ['main.py', '--base-directory', '/D/Comfy'] } }),
     join('/D/Comfy', 'output'),
@@ -138,11 +138,17 @@ test('resolvedOutputRoot：空结果不缓存，volatile 热生效（经 comfy_r
 
     argv = ['D:\\Comfy\\ComfyUI\\main.py', '--disable-auto-launch']
     const second = await run()
-    assert.match(second.text, /路径 D:\\Comfy\\ComfyUI\\output\\out\.png/, '恢复绝对路径后不该被之前的空结果永久缓存')
+    assert.ok(
+      second.text.includes(`路径 ${join('D:\\Comfy\\ComfyUI', 'output', 'out.png')}`),
+      '恢复绝对路径后不该被之前的空结果永久缓存',
+    )
 
     outputRoot.get = () => 'D:\\picked\\output'
     const third = await run()
-    assert.match(third.text, /路径 D:\\picked\\output\\out\.png/, '设置页 volatile outputRoot 应热生效')
+    assert.ok(
+      third.text.includes(`路径 ${join('D:\\picked\\output', 'out.png')}`),
+      '设置页 volatile outputRoot 应热生效',
+    )
   } finally {
     await new Promise((resolve) => server.close(resolve))
   }
