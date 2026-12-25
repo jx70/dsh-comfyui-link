@@ -48,6 +48,10 @@ window.__ModuleLoader__.load({
         img2imgHint: '基于已有图重绘',
         upscale: '算法放大（upscale）',
         upscaleHint: '放大一张已生成的图',
+        advanced: '高级',
+        comfyRoot: 'ComfyUI 输出根',
+        comfyRootHint: '留空 = 从启动参数或内部路径自动推导；认不出时点「选择」',
+        comfyRootEmpty: '自动推导（认不出时点「选择」）',
         output: '图片输出',
         outputNote: '出图后额外复制一份到此处',
         outputDir: '输出目录',
@@ -236,6 +240,10 @@ window.__ModuleLoader__.load({
         img2imgHint: 'Redraw from an existing image',
         upscale: 'Algorithmic upscale',
         upscaleHint: 'Enlarge an already-generated image',
+        advanced: 'Advanced',
+        comfyRoot: 'ComfyUI output root',
+        comfyRootHint: 'Empty = derive from startup arguments or internal paths; use "Pick" if it cannot be detected',
+        comfyRootEmpty: 'Auto-detect (use "Pick" if not found)',
         output: 'Image output',
         outputNote: 'Copy an extra image here after generating',
         outputDir: 'Output directory',
@@ -421,6 +429,15 @@ window.__ModuleLoader__.load({
   border-radius:var(--dsw-radius-md,12px);background:var(--dsw-alias-bg-layer-1,transparent);}
 [data-comfy-switches] [data-comfy-label]{font-weight:400;}
 [data-comfy-sec-head]{display:flex;flex-direction:column;gap:2px;}
+/* 高级栏：默认折叠，点标题展开；出错时标题箭头变红，收起状态也能看见 */
+[data-comfy-advanced] > summary[data-comfy-sec-head]{list-style:none;cursor:pointer;position:relative;padding-left:16px;}
+[data-comfy-advanced] > summary[data-comfy-sec-head]::-webkit-details-marker{display:none;}
+[data-comfy-advanced] > summary[data-comfy-sec-head]::before{content:'▸';position:absolute;left:0;top:2px;
+  font-size:12px;line-height:18px;color:var(--dsw-alias-label-tertiary,#9aa0a6);transition:transform .15s;}
+[data-comfy-advanced][open] > summary[data-comfy-sec-head]::before{transform:rotate(90deg);}
+[data-comfy-advanced][data-alert] > summary[data-comfy-sec-head]::before{color:var(--dsw-alias-state-error-primary);}
+[data-comfy-advanced] > summary[data-comfy-sec-head]:focus-visible{outline:none;
+  box-shadow:0 0 0 2px var(--dsw-focus-ring-color,var(--comfy-accent));}
 [data-comfy-h]{font-size:14px;font-weight:500;line-height:22px;color:var(--dsw-alias-label-primary,inherit);}
 [data-comfy-sub]{font-size:12px;line-height:18px;color:var(--dsw-alias-label-tertiary,#9aa0a6);}
 [data-comfy-row]{display:flex;align-items:flex-start;gap:10px;}
@@ -461,22 +478,22 @@ window.__ModuleLoader__.load({
   background:var(--dsw-alias-bg-layer-1,transparent);color:var(--dsw-alias-label-primary,inherit);font-family:inherit;}
 [data-comfy-path][data-empty]{color:var(--dsw-alias-label-tertiary,#9aa0a6);}
 [data-comfy-actions]{display:flex;flex:none;align-items:center;gap:6px;}
-[data-comfy-clear]{flex:none;height:28px;padding:0 10px;border-radius:var(--dsw-radius-sm,8px);cursor:pointer;
+[data-comfy-clear],[data-comfy-root-clear]{flex:none;height:28px;padding:0 10px;border-radius:var(--dsw-radius-sm,8px);cursor:pointer;
   font-family:inherit;font-size:12px;line-height:18px;border:0;
   background:transparent;color:var(--dsw-alias-label-tertiary,#9aa0a6);transition:background .15s,color .15s;}
-@media (hover:hover){[data-comfy-clear]:hover:not([disabled]){background:var(--dsw-alias-interactive-bg-hover-danger,rgba(239,68,68,.12));
+@media (hover:hover){[data-comfy-clear]:hover:not([disabled]),[data-comfy-root-clear]:hover:not([disabled]){background:var(--dsw-alias-interactive-bg-hover-danger,rgba(239,68,68,.12));
   color:var(--dsw-alias-state-error-primary);}}
-[data-comfy-clear]:focus-visible{outline:none;
+[data-comfy-clear]:focus-visible,[data-comfy-root-clear]:focus-visible{outline:none;
   box-shadow:0 0 0 2px var(--dsw-focus-ring-color,var(--comfy-accent));}
-[data-comfy-clear][disabled]{opacity:.4;cursor:default;}
-[data-comfy-pick]{flex:none;height:28px;padding:0 10px;border-radius:var(--dsw-radius-sm,8px);cursor:pointer;
+[data-comfy-clear][disabled],[data-comfy-root-clear][disabled]{opacity:.4;cursor:default;}
+[data-comfy-pick],[data-comfy-root-pick]{flex:none;height:28px;padding:0 10px;border-radius:var(--dsw-radius-sm,8px);cursor:pointer;
   font-family:inherit;font-size:12px;line-height:18px;
   border:.5px solid var(--dsw-alias-border-l3,rgba(128,128,128,.28));
   background:0 0;color:var(--dsw-alias-label-primary,inherit);transition:background .15s;}
-@media (hover:hover){[data-comfy-pick]:hover:not([disabled]){background:var(--dsw-alias-interactive-bg-hover,rgba(128,128,128,.14));}}
-[data-comfy-pick]:focus-visible{outline:none;
+@media (hover:hover){[data-comfy-pick]:hover:not([disabled]),[data-comfy-root-pick]:hover:not([disabled]){background:var(--dsw-alias-interactive-bg-hover,rgba(128,128,128,.14));}}
+[data-comfy-pick]:focus-visible,[data-comfy-root-pick]:focus-visible{outline:none;
   box-shadow:0 0 0 2px var(--dsw-focus-ring-color,var(--comfy-accent));}
-[data-comfy-pick][disabled]{opacity:.4;cursor:default;}
+[data-comfy-pick][disabled],[data-comfy-root-pick][disabled]{opacity:.4;cursor:default;}
 [data-comfy-select]{width:100%;box-sizing:border-box;padding:0 32px 0 10px;height:32px;
   border-radius:var(--dsw-radius-md,12px);font-size:13px;cursor:pointer;appearance:none;
   border:.5px solid var(--dsw-alias-border-l4,var(--dsw-alias-border-l3,rgba(128,128,128,.28)));
@@ -1117,6 +1134,7 @@ window.__ModuleLoader__.load({
      * （draw-scope 路由），设置页不提供全局默认。
      */
     const EDITABLE = [
+      ['', 'outputRoot'],
       ['review', 'enabled'],
       ['review', 'provider'],
       ['review', 'model'],
@@ -1130,7 +1148,13 @@ window.__ModuleLoader__.load({
     /* 数字字段清空时的回退值：宿主对越界值是硬拒绝，回退必须落在 schema 的 min/max 之内 */
     const NUM_FALLBACK = { 'review.maxAttempts': 1 }
 
+    /* head 为空串表示 Config 的顶层字段（outputRoot） */
+    function configKey(head, leaf) {
+      return head ? `${head}.${leaf}` : leaf
+    }
+
     function readPath(source, head, leaf) {
+      if (!head) return source ? source[leaf] : undefined
       const group = source ? source[head] : undefined
       return group ? group[leaf] : undefined
     }
@@ -1148,6 +1172,9 @@ window.__ModuleLoader__.load({
       const [docsPicking, setDocsPicking] = React.useState(false)
       const [docsPickError, setDocsPickError] = React.useState('')
       const [docsInfo, setDocsInfo] = React.useState({ status: 'idle', count: 0, promptish: 0, error: '' })
+      // 顶层 ComfyUI 输出根的选择状态
+      const [rootPicking, setRootPicking] = React.useState(false)
+      const [rootPickError, setRootPickError] = React.useState('')
       const timer = React.useRef(null)
       React.useEffect(() => () => { if (timer.current) clearTimeout(timer.current) }, [])
 
@@ -1186,15 +1213,16 @@ window.__ModuleLoader__.load({
       const local = draft || {}
       const disabled = snap.writable === false
       const pick = (head, leaf) => {
-        const key = `${head}.${leaf}`
+        const key = configKey(head, leaf)
         return Object.prototype.hasOwnProperty.call(local, key) ? local[key] : readPath(snapValue, head, leaf)
       }
       const set = (head, leaf, v) => {
         setStatus((s) => (s === 'saved' ? 'idle' : s))
-        setDraft((prev) => ({ ...(prev || {}), [`${head}.${leaf}`]: v }))
+        setDraft((prev) => ({ ...(prev || {}), [configKey(head, leaf)]: v }))
       }
 
       const view = {
+        outputRoot: pick('', 'outputRoot') ?? '',
         review: {
           enabled: pick('review', 'enabled') === true,
           provider: pick('review', 'provider') ?? '',
@@ -1217,7 +1245,7 @@ window.__ModuleLoader__.load({
           const fallback = NUM_FALLBACK[`${head}.${leaf}`]
           value = typeof prev === 'boolean' ? false : (typeof prev === 'number' ? (fallback ?? 1) : '')
         }
-        ops.push({ op: 'set', path: [head, leaf], value })
+        ops.push({ op: 'set', path: head ? [head, leaf] : [leaf], value })
       }
 
       const save = () => {
@@ -1256,6 +1284,24 @@ window.__ModuleLoader__.load({
         )
       }
 
+      /* 顶层目录根：复用同一条原生选目录路由，选完进草稿，点「保存」才落盘 */
+      const chooseRoot = (initial, onPicked, setBusy, setErr) => {
+        if (disabled) return
+        setBusy(true)
+        setErr('')
+        pickFolder(initial).then(
+          (picked) => {
+            setBusy(false)
+            if (typeof picked === 'string' && picked.length > 0) onPicked(picked)
+          },
+          (err) => {
+            setBusy(false)
+            setErr(err?.reason === 'unsupported' ? t('outputUnsupported') : (err?.message || t('pickFailed')))
+          },
+        )
+      }
+      const chooseComfyRoot = () => chooseRoot(view.outputRoot, (p) => set('', 'outputRoot', p), setRootPicking, setRootPickError)
+
       /* LoRA 提示词目录：同样只给「选择」，选完立刻问宿主「识别到几篇」 */
       const chooseLoraDocsDir = () => {
         if (disabled || docsPicking) return
@@ -1272,6 +1318,10 @@ window.__ModuleLoader__.load({
           },
         )
       }
+
+      // 高级栏收起时，用标题箭头变红提示「里面有一项出错」，避免错误被折叠藏住
+      const advancedAlert = Boolean(rootPickError || (status === 'error'
+        && Object.prototype.hasOwnProperty.call(local, 'outputRoot')))
 
       const noteText = status === 'error'
         ? `${t('saveFailed')}：${error}`
@@ -1428,6 +1478,42 @@ window.__ModuleLoader__.load({
                 : null,
           docsPickError
             ? h('div', { 'data-comfy-note': '', 'data-bad': '' }, docsPickError)
+            : null),
+
+        /* 高级：默认折叠，ComfyUI 输出根仅作自动推导失败时的手动兜底 */
+        h('details', {
+          'data-comfy-sec': '', 'data-comfy-advanced': '',
+          'data-alert': advancedAlert ? '' : undefined,
+        },
+          h('summary', { 'data-comfy-sec-head': '' },
+            h('div', { 'data-comfy-h': '' }, t('advanced'))),
+          h('div', { 'data-comfy-row': '' },
+            h('div', { 'data-comfy-grow': '' },
+              h('div', { 'data-comfy-label': '' }, t('comfyRoot')),
+              h('div', { 'data-comfy-note': '' }, t('comfyRootHint')),
+              h('div', {
+                'data-comfy-path': '',
+                'data-empty': view.outputRoot ? undefined : '',
+                title: view.outputRoot || undefined,
+              }, view.outputRoot || t('comfyRootEmpty'))),
+            h('div', { 'data-comfy-actions': '' },
+              h('button', {
+                'data-comfy-root-pick': '',
+                type: 'button',
+                disabled: Boolean(disabled) || rootPicking,
+                title: t('pickHint'),
+                onClick: chooseComfyRoot,
+              }, rootPicking ? t('picking') : t('pick')),
+              view.outputRoot
+                ? h('button', {
+                  'data-comfy-root-clear': '',
+                  type: 'button',
+                  disabled: Boolean(disabled) || rootPicking,
+                  onClick: () => { setRootPickError(''); set('', 'outputRoot', '') },
+                }, t('outputClear'))
+                : null)),
+          rootPickError
+            ? h('div', { 'data-comfy-note': '', 'data-bad': '' }, rootPickError)
             : null),
       )
     }

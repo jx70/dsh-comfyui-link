@@ -74,6 +74,9 @@ test('六个功能段都是 volatile（改完即时生效）', () => {
   for (const key of ['review', 'img2img', 'upscale', 'draw', 'output', 'loraDocs']) {
     assert.equal(typeof value[key]?.get, 'function', `${key} 不是 volatile 引用对象`)
   }
+  // 顶层 outputRoot 走 volatile，设置页点选后热生效；知识库根固定落插件目录，不提供设置项
+  assert.equal(typeof value.outputRoot?.get, 'function', 'outputRoot 不是 volatile 引用对象')
+  assert.equal(value.knowledgeRoot, undefined, 'knowledgeRoot 不该还在配置里')
   // baseUrl 是静态配置，改了要重载插件，所以它不是 volatile
   assert.equal(typeof value.baseUrl, 'string')
 })
@@ -392,7 +395,7 @@ test('生图模型按会话独立：没有全局默认，也没有推广成全�
 
   // ── 会话那份单独一个文件，按会话 id 取，不是塞进 config ────────────
   assert.match(index, /const DRAW_SCOPE_ROUTE = '\/api\/comfyui\/draw-scope'/)
-  assert.match(index, /const drawScopeStore = createDrawScopeStore\(\{ filePath: defaultScopePath\(\) \}\)/)
+  assert.match(index, /const drawScopeStore = createDrawScopeStore\(\{ filePath: defaultScopePath\(ctx\) \}\)/)
   assert.match(index, /const id = exec\?\.agent\?\.session\?\.id/)
   assert.match(index, /async function drawModelFor\(exec, argUnet\)/)
   assert.match(index, /model: resolveDrawModel\(\{ sessionUnet, argUnet \}\)/)
@@ -549,6 +552,22 @@ test('设置页不再提供字数预算选项，只留「提示词字数不要�
   // 小字提示必须在，而且默认上限固定在 10000。
   assert.match(text, /提示词字数不要超过1万/)
   assert.match(text, /loraDocs:\s*\{[^}]*maxChars:\s*10000/)
+})
+
+test('设置页：ComfyUI 输出根放在默认折叠的「高级」栏，知识库根不提供设置项', () => {
+  const text = read('client.js')
+  assert.match(text, /h\('details',\s*\{\s*'data-comfy-sec': '', 'data-comfy-advanced': ''/, '高级栏要用 <details> 默认折叠')
+  assert.match(text, /\[data-comfy-advanced\]\[open\]/, '高级栏应有展开态样式')
+  assert.match(text, /advanced:\s*'高级'/)
+  assert.match(text, /advanced:\s*'Advanced'/)
+  assert.match(text, /\[data-comfy-pick\],\[data-comfy-root-pick\]\{/, '高级栏「选择」按钮应与其它选择按钮共用样式')
+  assert.match(text, /\[data-comfy-clear\],\[data-comfy-root-clear\]\{/, '高级栏「清除」按钮应与其它清除按钮共用样式')
+  assert.doesNotMatch(text, /\['', 'knowledgeRoot'\]/, '知识库根不该出现在设置页')
+  assert.match(text, /\['', 'outputRoot'\]/, 'outputRoot 仍应是设置页可编辑项')
+  // 高级栏在 LoRA 提示词分区之后（页面末尾）
+  const loraAt = text.indexOf("'data-comfy-lora-docs': ''")
+  const advancedAt = text.indexOf("'data-comfy-advanced': ''", loraAt)
+  assert.ok(loraAt > 0 && advancedAt > loraAt, '高级栏应在 LoRA 提示词之后')
 })
 
 test('README 给出 npm 安装命令，且不再残留「暂未上传 npm」', () => {

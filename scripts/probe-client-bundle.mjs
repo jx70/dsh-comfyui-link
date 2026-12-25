@@ -64,6 +64,9 @@ const unescapeHtml = (s) => s.replace(/&amp;/g, '&')
       outputClear: res.text.includes('data-comfy-clear'),
       pick: res.text.includes('data-comfy-pick'),
       pickApi: res.text.includes('/api/comfyui/pick-directory'),
+      // 高级栏（默认折叠）里的 ComfyUI 输出根选择入口；知识库固定落插件目录
+      advanced: res.text.includes('data-comfy-advanced'),
+      comfyRoot: res.text.includes('data-comfy-root-pick'),
       // 手填框必须已经删掉：TextRow 的 action 分支与它的容器都不该再出现
       noInline: !res.text.includes('data-comfy-inline'),
       // 设置页的 LoRA 开关应该已经没了：只剩对话栏那个 chip

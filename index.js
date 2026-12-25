@@ -29,6 +29,7 @@ import { existsSync } from 'node:fs'
 import { access, mkdir, mkdtemp, readFile, readdir, realpath, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, sep } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import z from '@deepseek-ai/schemastery'
 import {
   ComfyError,
@@ -80,7 +81,7 @@ import {
 /** 试点开关的环境变量名（仅用于文案提示，不参与判定）。 */
 const PILOT_ENV_HINT = 'DSH_COMFYUI_MODEL_ENGINE=off 可关闭'
 import { createWorkflowKnowledgeStore } from './lib/workflow-knowledge-store.mjs'
-import { DEFAULT_SCOPE_LORA, createDrawScopeStore, defaultScopePath } from './lib/draw-scope-store.mjs'
+import { DEFAULT_SCOPE_LORA, createDrawScopeStore, defaultScopePath, dshDataDir } from './lib/draw-scope-store.mjs'
 import {
   buildExperience,
   buildRecord,
@@ -124,6 +125,7 @@ function stripGraphFromRecord(record) {
  */
 export const Config = z.object({
   baseUrl: z.string().default('http://127.0.0.1:8188').description('ComfyUI 服务地址'),
+  outputRoot: z.string().default('').description('ComfyUI 的 output 目录；留空 = 从启动参数推导，认不出时在设置页点「选择」').volatile(),
   review: z.object({
     enabled: z.boolean().default(false).description('开启「生图后审图、不满自动重画」'),
     provider: z.string().default('').description('审图模型 provider；留空回退当前会话模型'),
@@ -166,6 +168,10 @@ export const DEFAULTS = {
   /** workspace 索引保留条数上限（超出裁剪最旧记录，按 createdAt 排序），默认 2000 */
   maxRecords: 2000,
 }
+
+/** 工作流知识库默认落在插件目录内：用 import.meta.url 定位，不依赖 cwd 与 Junction 路径 */
+export const PLUGIN_DIR = fileURLToPath(new URL('.', import.meta.url))
+export const DEFAULT_KNOWLEDGE_DIR = join(PLUGIN_DIR, 'data', 'workflow-knowledge')
 
 const DEFAULT_NEGATIVE =
   'lowres, worst quality, low quality, jpeg artifacts, blurry, text, watermark, signature, '
@@ -347,24 +353,118 @@ function onDiskPath(image, outputRoot) {
   return [base, image.subfolder, image.filename].filter((p) => p && p.length > 0).join(sep)
 }
 
+/** 从 argv 里取某个 CLI 选项的绝对路径值（支持 `--opt value` 与 `--opt=value`）。 */
+function argvAbsoluteOption(argv, name) {
+  if (!Array.isArray(argv)) return ''
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i]
+    if (typeof arg !== 'string') continue
+    let value = ''
+    if (arg === name) value = typeof argv[i + 1] === 'string' ? argv[i + 1] : ''
+    else if (arg.startsWith(`${name}=`)) value = arg.slice(name.length + 1)
+    else continue
+    if (looksAbsolute(value)) return value.replace(/[\\/]+$/, '')
+  }
+  return ''
+}
+
 /**
- * 从 /system_stats 的 argv 里认出 ComfyUI 装在哪，从而推出 output 目录。
- * argv[0] 就是 main.py 的绝对路径（启动参数里那一串也一并给了）。
- * 认不出来就返回空串，调用方退回「只报文件名」。
+ * 从 /system_stats 的 argv 里认出 ComfyUI 的 output 目录。
+ * 优先级与 ComfyUI 的 comfy/cli_args.py 一致：--output-directory > --base-directory/output > main.py 绝对路径同级 output。
+ * 相对 main.py（如 `python main.py`）不带目录信息，认不出来就返回空串，由设置页点选兜底。
  */
-function deriveOutputRoot(stats) {
+export function deriveOutputRoot(stats) {
+  const argv = stats?.system?.argv
+  if (!Array.isArray(argv)) return ''
+  const outputDir = argvAbsoluteOption(argv, '--output-directory')
+  if (outputDir) return outputDir
+  const baseDir = argvAbsoluteOption(argv, '--base-directory')
+  if (baseDir) return join(baseDir, 'output')
   const root = deriveComfyRoot(stats)
   return root ? join(root, 'output') : ''
 }
 
-/** 从 /system_stats 的 argv 认出 ComfyUI 安装目录（main.py 所在），用于定位 models/ 与 output/。 */
+/** 从 /system_stats 的 argv 认出 ComfyUI 安装目录（main.py 所在），用于定位 models/。 */
 function deriveComfyRoot(stats) {
   const argv = stats?.system?.argv
   if (!Array.isArray(argv)) return ''
+  const baseDir = argvAbsoluteOption(argv, '--base-directory')
+  if (baseDir) return baseDir
   const mainPy = argv.find((a) => typeof a === 'string' && /[\\/]main\.py$/i.test(a))
   if (!mainPy) return ''
   const dir = mainPy.slice(0, Math.max(mainPy.lastIndexOf('/'), mainPy.lastIndexOf('\\')))
-  return dir || ''
+  return looksAbsolute(dir) ? dir : ''
+}
+
+/**
+ * 从 /internal/folder_paths 的绝对路径映射反推 ComfyUI 输出根与安装根。
+ * ComfyUI main.py:161-167 把 get_output_directory()/<子目录> 注册进模型搜索路径，
+ * 因此多个键会共享同一个 output 父目录；至少两个不同键命中同一父目录才采信。
+ * 这是内部前端路由、非稳定契约，只作只读候选，失败由调用方静默降级。
+ */
+export function deriveRootsFromFolderPaths(body) {
+  const map = body && typeof body === 'object'
+    ? (body.folder_names_and_paths && typeof body.folder_names_and_paths === 'object' ? body.folder_names_and_paths : body)
+    : null
+  if (!map) return { outputRoot: '', comfyRoot: '' }
+  const parentOf = (p) => {
+    const clean = String(p).replace(/[\\/]+$/, '')
+    const cut = Math.max(clean.lastIndexOf('/'), clean.lastIndexOf('\\'))
+    return { parent: cut > 0 ? clean.slice(0, cut) : '', base: clean.slice(cut + 1) }
+  }
+  const allPaths = Object.values(map).filter(Array.isArray).flat()
+    .filter((p) => typeof p === 'string' && looksAbsolute(p))
+
+  // 1) 安装根：custom_nodes / datasets 只在 ComfyUI 根下，由同响应里的 models/... 佐证
+  let comfyRoot = ''
+  const rootVotes = new Map()
+  for (const key of ['custom_nodes', 'datasets']) {
+    for (const value of Array.isArray(map[key]) ? map[key] : []) {
+      if (typeof value !== 'string' || !looksAbsolute(value)) continue
+      const { parent } = parentOf(value)
+      if (parent) rootVotes.set(parent, (rootVotes.get(parent) ?? 0) + 1)
+    }
+  }
+  const rootCandidates = [...rootVotes].sort((a, b) => b[1] - a[1])
+  for (const [candidate] of rootCandidates) {
+    const marker = join(candidate, 'models').toLowerCase()
+    if (allPaths.some((p) => p.toLowerCase().includes(marker))) { comfyRoot = candidate; break }
+  }
+
+  // 2) 输出根：static 模型子目录（checkpoints/loras/vae/clip/diffusion_models）同时注册在
+  //    <ComfyUI root>/models/<subdir> 与 <output>/<subdir>；排除 models 侧，取多键同父目录者。
+  const SUBDIRS = {
+    checkpoints: 'checkpoints',
+    loras: 'loras',
+    vae: 'vae',
+    text_encoders: 'clip',
+    clip_gguf: 'clip',
+    diffusion_models: 'diffusion_models',
+    unet_gguf: 'diffusion_models',
+  }
+  const parents = new Map()
+  for (const [key, subdir] of Object.entries(SUBDIRS)) {
+    for (const value of Array.isArray(map[key]) ? map[key] : []) {
+      if (typeof value !== 'string' || !looksAbsolute(value)) continue
+      const { parent, base } = parentOf(value)
+      if (!parent || base.toLowerCase() !== subdir.toLowerCase()) continue
+      if (!parents.has(parent)) parents.set(parent, new Set())
+      parents.get(parent).add(key)
+    }
+  }
+  const modelsDir = comfyRoot ? join(comfyRoot, 'models').toLowerCase() : ''
+  let outputRoot = ''
+  let best = 1
+  for (const [parent, keys] of parents) {
+    const low = parent.toLowerCase()
+    if (modelsDir && (low === modelsDir || low.startsWith(`${modelsDir}\\`) || low.startsWith(`${modelsDir}/`))) continue
+    if (!comfyRoot && (low.endsWith('\\models') || low.endsWith('/models'))) continue
+    // 与安装根同级的候选（即 <ComfyUI root>/output）优先
+    const siblingBonus = comfyRoot && parentOf(parent).parent.toLowerCase() === comfyRoot.toLowerCase() ? 2 : 0
+    const score = keys.size + siblingBonus
+    if (score > best) { best = score; outputRoot = parent }
+  }
+  return { outputRoot, comfyRoot }
 }
 
 /** PHASE17：模型文件指纹缓存（按 path+size+mtime，模型不变就不重复读 GB 级文件）。 */
@@ -374,7 +474,7 @@ const modelFingerprintCache = new Map()
  * PHASE17：从已保存的工作流记录构建真实生成确认上下文。
  * 任何环节拿不到真实值就返回 null —— 调用方据此保守地不创建证据。
  */
-async function buildGenerationContext(promptId, signal, historyEntry = null, client = null, store = null) {
+async function buildGenerationContext(promptId, signal, historyEntry = null, client = null, store = null, resolveRoots = null) {
   // 索引优先；PHASE13 这类历史任务旁侧索引可能没有，用 ComfyUI history 的 prompt 兜底恢复。
   let record = store ? await store.findByPromptId(promptId) : null
   if (!record && historyEntry) {
@@ -399,7 +499,10 @@ async function buildGenerationContext(promptId, signal, historyEntry = null, cli
   if (!modelName || !folder) return null
   if (!client) return null
   const stats = await client.systemStats({ signal }).catch(() => null)
-  const comfyRoot = deriveComfyRoot(stats)
+  let comfyRoot = deriveComfyRoot(stats)
+  if (!comfyRoot && resolveRoots) {
+    comfyRoot = (await resolveRoots(signal))?.comfyRoot ?? ''
+  }
   if (!comfyRoot) return null
   const modelPath = join(comfyRoot, 'models', folder, modelName)
   const info = await stat(modelPath).catch(() => null)
@@ -2384,7 +2487,8 @@ async function collectVisionModels(service, signal) {
 
 // ── 插件主体 ──────────────────────────────────────────────────────────────
 
-export function apply(ctx, config) {
+export function apply(ctx, config, options = {}) {
+  const defaultKnowledgeDir = options.defaultKnowledgeDir || DEFAULT_KNOWLEDGE_DIR
   const settings = { ...DEFAULTS, ...(config ?? {}) }
   const client = createClient({ baseUrl: settings.baseUrl, timeoutMs: settings.timeoutMs })
   const waitForJob = createJobWaiter(client, settings)
@@ -2396,15 +2500,16 @@ export function apply(ctx, config) {
     maxRecords: Number.isInteger(settings.maxRecords) && settings.maxRecords > 0 ? settings.maxRecords : 2000,
   })
 
-  // comfy_learn：持久化工作流知识库（输出根下 _dsh_meta/workflow-knowledge/）。
-  // 与 prompt-index 完全分开；写失败只影响学习工具，绝不影响出图主流程。
+  // comfy_learn：持久化工作流知识库，默认 <插件目录>/data/workflow-knowledge/，
+  // 与 ComfyUI 的 output 根彻底解耦；首次启用时从旧默认根 / 旧 output 根复制历史档案（保留旧目录）。
   const knowledgeStore = createWorkflowKnowledgeStore({
-    getRoot: () => resolvedOutputRoot(AbortSignal.timeout(settings.timeoutMs)),
+    getKbDir: () => defaultKnowledgeDir,
+    legacyRoot: legacyKnowledgeRoots,
   })
 
   // k129 / k142：会话级的生图模型与 LoRA 开关（<DSH_HOME>/comfyui-link/draw-scope.json）。
   // 两者都默认按会话独立：每个会话各存一份，换会话不继承，也没有全局默认值。
-  const drawScopeStore = createDrawScopeStore({ filePath: defaultScopePath() })
+  const drawScopeStore = createDrawScopeStore({ filePath: defaultScopePath(ctx) })
 
   /**
    * 当前这次工具调用属于哪个会话。取不到（极简 ctx / 测试里的假 exec）就返回 undefined，
@@ -2570,18 +2675,58 @@ export function apply(ctx, config) {
     throw error
   }
 
-  // outputRoot 没配就自己从 /system_stats 的 argv 认一次，认出来后缓存住
-  let derivedRoot = null
+  // /internal/folder_paths 是 ComfyUI 0.50.0 的内部前端路由，返回模型目录绝对路径映射；
+  // 只作只读推导候选（非稳定契约），失败静默退回空，不缓存失败以便升级后自动恢复。
+  let discoveredRootsCache = null
+  let discoveringRoots = null
+  async function discoveredRoots(signal) {
+    if (discoveredRootsCache) return discoveredRootsCache
+    if (!discoveringRoots) {
+      discoveringRoots = client.folderPaths({ signal })
+        .then((body) => {
+          const roots = deriveRootsFromFolderPaths(body)
+          discoveredRootsCache = roots.outputRoot ? roots : { outputRoot: '', comfyRoot: '' }
+          return discoveredRootsCache
+        })
+        .catch(() => {
+          discoveringRoots = null
+          return { outputRoot: '', comfyRoot: '' }
+        })
+    }
+    return discoveringRoots
+  }
+
+  // outputRoot 推导链：显式配置 > argv 绝对路径 > /internal/folder_paths 反推 > 空（设置页点选）。
+  // 只在拿到有效根时缓存，失败不缓存，设置页补配或 ComfyUI 重启后立刻生效。
+  let derivedRoot = ''
   async function resolvedOutputRoot(signal) {
-    if (settings.outputRoot) return settings.outputRoot
-    if (derivedRoot === null) {
+    const configured = unwrapVolatile(config?.outputRoot) ?? settings.outputRoot
+    if (typeof configured === 'string' && configured.trim()) return configured.trim()
+    if (!derivedRoot) {
       try {
         derivedRoot = deriveOutputRoot(await client.systemStats({ signal }))
-      } catch {
-        derivedRoot = '' // 认不出来就算了，下次再试
-      }
+      } catch { /* 认不出来继续走 HTTP 反推 */ }
+      if (!derivedRoot) derivedRoot = (await discoveredRoots(signal)).outputRoot
     }
     return derivedRoot
+  }
+
+  /** 旧知识库迁移候选：上一版 <DSH_HOME> 默认根 + 旧 ComfyUI output 根（配置 / argv / HTTP 反推）。 */
+  async function legacyKnowledgeRoots() {
+    const configured = unwrapVolatile(config?.outputRoot) ?? settings.outputRoot
+    const signal = AbortSignal.timeout(settings.timeoutMs)
+    let argvRoot = ''
+    try {
+      argvRoot = deriveOutputRoot(await client.systemStats({ signal }))
+    } catch { /* 认不出就算了，还有配置与 HTTP 反推候选 */ }
+    const discovered = (await discoveredRoots(signal)).outputRoot
+    return [...new Set([
+      dshDataDir(ctx, 'comfyui-link', 'workflow-knowledge'),
+      typeof settings.outputRoot === 'string' ? settings.outputRoot.trim() : '',
+      typeof configured === 'string' ? configured.trim() : '',
+      argvRoot,
+      discovered,
+    ].filter(Boolean))]
   }
 
   // ── LoRA 提示词文档：查一次、并进 prompt、报告结果 ──────────────────────
@@ -3873,7 +4018,7 @@ export function apply(ctx, config) {
       // 后面保守地不创建证据（绝不靠默认值补齐模型/工作流指纹）。
       let generationContext = null
       try {
-        generationContext = await buildGenerationContext(args.prompt_id, signal, entry, client, workspaceStore)
+        generationContext = await buildGenerationContext(args.prompt_id, signal, entry, client, workspaceStore, discoveredRoots)
       } catch { generationContext = null }
 
       const images = collectImages(entry).slice(0, maxImages)

@@ -3,6 +3,26 @@
 All notable changes to this project are documented here.
 格式按 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号按 [SemVer](https://semver.org/lang/zh-CN/)。
 
+## [2.0.5] - 2026-12-26
+
+### 修复（工作流知识库与输出根解析）
+
+- **知识库存储根与 ComfyUI 输出根彻底解耦**：`comfy_learn` 默认落 `<插件目录>/data/workflow-knowledge`（由 `import.meta.url` 定位，不依赖 cwd 与 Junction），不再因 ComfyUI 相对 `main.py` 启动而报「知识库读不了」。设置页的「工作流知识库目录」与 `Config.knowledgeRoot` 一并删除，避免选错目录造成档案丢失。
+- **旧档案一次性自动迁移**：新增 `lib/knowledge-migration.mjs`，首次启用时从上一版 `<DSH_HOME>/comfyui-link/workflow-knowledge` 或旧 `<ComfyUI output>/_dsh_meta/workflow-knowledge` 复制 `index.json` + `records/*.json`，只在新根为空时执行，旧目录原样保留，失败明确抛错。
+- **输出根自动发现**：`deriveOutputRoot()` 支持 `--output-directory`、`--base-directory` 与绝对路径 `main.py`；新增 `deriveRootsFromFolderPaths()` 从 ComfyUI `/internal/folder_paths` 的绝对路径反推输出根与安装根（多键同父目录 + `models/...` 佐证），只读候选、失败静默降级到设置页点选，零 spawn。安装根反推同时修好了模型指纹与生成确认证据链路。
+- **修掉空结果永久缓存**：`resolvedOutputRoot()` 只在拿到有效根时缓存，设置页 `outputRoot` 改为顶层 volatile 字段，热生效。
+- **路径根统一**：`defaultScopePath()` / `dshDataDir()` 统一走宿主 `ctx.dshHomePath`，不再直接依赖 `process.env.DSH_HOME`。
+
+### 设置页
+
+- 新增默认折叠的「高级」栏（`<details>`），放在页面末尾，只放「ComfyUI 输出根」的手动兜底点选；出错时标题箭头变红。
+- 高级栏的「选择」/「清除」按钮与其它目录按钮共用同一套样式规则。
+
+### 测试
+
+- 新增 `test/root-resolution.test.mjs`（10 例）与 `test/config.test.mjs` 的 UI 快照断言；`test/helpers/fake-ctx.mjs` 为每个假 ctx 建独立临时 `DSH_HOME`，避免污染真实用户目录。
+- `npm test` 778 项 / 777 通过 / 0 失败 / 1 跳过（既有符号链接 EPERM）；`npm run smoke` 16 工具全通过。
+
 ## [Unreleased]
 
 ### 新增（生图模型：按会话独立）

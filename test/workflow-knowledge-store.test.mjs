@@ -48,8 +48,8 @@ test('初始化后目录存在，index 建好', async () => {
 
 test('root 无法确定时抛明确错误，不伪造成功', async () => {
   const store = createWorkflowKnowledgeStore({ getRoot: async () => '' })
-  await assert.rejects(() => store.init(), /认不出 ComfyUI 的 output 目录|outputRoot/)
-  await assert.rejects(() => store.upsert(makeRecord('wf_ok')), /认不出 ComfyUI 的 output 目录/)
+  await assert.rejects(() => store.init(), /认不出知识库目录|outputRoot/)
+  await assert.rejects(() => store.upsert(makeRecord('wf_ok')), /认不出知识库目录/)
 })
 
 test('正常读写，重新初始化模块后数据仍在（持久化）', async () => {

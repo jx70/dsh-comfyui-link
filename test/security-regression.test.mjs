@@ -92,7 +92,7 @@ test('removeImage：subfolder 是 junction/符号链接指向 output 外时拒�
 test('comfy_learn store_graph=false：提示词原文不落盘，editable_parameters 值被哈希化', async () => {
   await withTemp('privacy-storegraph-', async (root) => {
     const fake = createFakeCtx()
-    plugin.apply(fake.ctx, { outputRoot: root, baseUrl: 'http://127.0.0.1:1', timeoutMs: 2000 })
+    plugin.apply(fake.ctx, { outputRoot: root, baseUrl: 'http://127.0.0.1:1', timeoutMs: 2000 }, { defaultKnowledgeDir: root })
     const tool = fake.tools.get('comfy_learn')
     const secretPrompt = '独门配方 SK-TOP-SECRET-1234567890 一个女孩'
     const g = {
@@ -105,7 +105,7 @@ test('comfy_learn store_graph=false：提示词原文不落盘，editable_parame
     }, createExec())
     const id = learned.text.match(/workflow_id: (wf_[0-9a-f]+)/)[1]
 
-    const store = createWorkflowKnowledgeStore({ root })
+    const store = createWorkflowKnowledgeStore({ getKbDir: async () => root })
     const record = await store.get(id)
     // store_graph=false 时不该有 graph 快照。
     assert.equal(record.graph_storage.mode, 'reference-only')
@@ -186,7 +186,7 @@ function makeRecord(id) {
 
 test('知识库：remove 与 upsert / list 并发后 index 与 records 一致', async () => {
   await withTemp('kb-remove-race-', async (root) => {
-    const store = createWorkflowKnowledgeStore({ root })
+    const store = createWorkflowKnowledgeStore({ getKbDir: async () => root })
     await store.init()
     // 预置 5 条。
     for (let i = 0; i < 5; i += 1) await store.upsert(makeRecord(`wf_pre${i}`))

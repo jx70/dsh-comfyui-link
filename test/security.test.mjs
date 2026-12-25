@@ -33,7 +33,7 @@ const plugin = await import('../index.js')
 
 function boot(root, baseUrl = 'http://127.0.0.1:1') {
   const fake = createFakeCtx()
-  plugin.apply(fake.ctx, { outputRoot: root, baseUrl, timeoutMs: 2000 })
+  plugin.apply(fake.ctx, { outputRoot: root, baseUrl, timeoutMs: 2000 }, { defaultKnowledgeDir: root })
   return fake
 }
 
@@ -202,7 +202,7 @@ test('learn：Inspector 事实里的提示词 / 路径 / token 递归脱敏后�
       knowledge: { purpose: ['token: abcdefghijklmnop1234 画一张图'] },
     }, createExec())
     const id = learned.text.match(/workflow_id: (wf_[0-9a-f]+)/)[1]
-    const store = createWorkflowKnowledgeStore({ root })
+    const store = createWorkflowKnowledgeStore({ getKbDir: async () => root })
     const record = await store.get(id)
     const flat = JSON.stringify(record)
     assert.ok(!flat.includes('SK1234567890ABCDEF'), 'editable_parameters 不能泄露 key')
@@ -253,7 +253,7 @@ test('learn 的 provenance 落盘，默认 agent，不把推测标成 inspector'
     const tool = learnTool(root)
     const a = await tool.execute({ action: 'learn', graph: apiGraph, name: '默认来源' }, createExec())
     const idA = a.text.match(/workflow_id: (wf_[0-9a-f]+)/)[1]
-    const store = createWorkflowKnowledgeStore({ root })
+    const store = createWorkflowKnowledgeStore({ getKbDir: async () => root })
     const recA = await store.get(idA)
     assert.equal(recA.provenance.source, 'agent')
     assert.equal(recA.provenance.object_info_checked, false)
@@ -323,7 +323,7 @@ test('跨来源去重：graph 与 path 同一结构归一到同一 workflow_id',
 
 test('index 与 record 不一致时 list 自动修复', async () => {
   await withTemp('index-repair-', async (root) => {
-    const store = createWorkflowKnowledgeStore({ root })
+    const store = createWorkflowKnowledgeStore({ getKbDir: async () => root })
     await store.init()
     const base = buildRecord({
       sourceInput: { graph: apiGraph },
@@ -355,7 +355,7 @@ test('history-reference：prompt_id 学习后可从 ComfyUI history 恢复 Graph
       const learned = await tool.execute({ action: 'learn', prompt_id: 'hist-1', name: '历史工作流' }, createExec())
       assert.match(learned.text, /来源：history/)
       const id = learned.text.match(/workflow_id: (wf_[0-9a-f]+)/)[1]
-      const store = createWorkflowKnowledgeStore({ root })
+      const store = createWorkflowKnowledgeStore({ getKbDir: async () => root })
       const record = await store.get(id)
       assert.equal(record.graph_storage.mode, 'history-reference')
       assert.equal(record.graph_available, true)

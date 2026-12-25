@@ -36,8 +36,8 @@ const ALLOWED_KEYS = [
   'timeoutMs', 'presentCall', 'presentResult', 'projectContent', 'finalizeContent', 'deferLoading',
 ]
 
-function boot(config = {}) {
-  const fake = createFakeCtx()
+function boot(config = {}, ctxOpts = {}) {
+  const fake = createFakeCtx(ctxOpts)
   plugin.apply(fake.ctx, config)
   return fake
 }
@@ -329,7 +329,7 @@ function drawScopeRoute(routes) {
 
 test('/api/comfyui/draw-scope：每个会话各存一份生图偏好，互不影响（k129 / k142）', async () => {
   await withTemporaryHome(async (home) => {
-    const { routes } = boot({ baseUrl: 'http://127.0.0.1:1', timeoutMs: 2000, draw: { unet: 'global.safetensors' } })
+    const { routes } = boot({ baseUrl: 'http://127.0.0.1:1', timeoutMs: 2000, draw: { unet: 'global.safetensors' } }, { useEnvHome: true })
     const { route, get, post } = drawScopeRoute(routes)
     assert.deepEqual(route.methods, ['GET', 'POST'])
     assert.equal(route.requestBody, 'buffered')
@@ -373,7 +373,7 @@ test('/api/comfyui/draw-scope：每个会话各存一份生图偏好，互不影
     assert.deepEqual((await get('sess-a')).body, { ok: true, unet: 'a-only.safetensors', lora: true })
 
     // 落盘了：重启（新起一个 store / 新 boot）后 A 的选择还在
-    const again = drawScopeRoute(boot({ baseUrl: 'http://127.0.0.1:1', timeoutMs: 2000, draw: { unet: 'global.safetensors' } }).routes)
+    const again = drawScopeRoute(boot({ baseUrl: 'http://127.0.0.1:1', timeoutMs: 2000, draw: { unet: 'global.safetensors' } }, { useEnvHome: true }).routes)
     assert.deepEqual((await again.get('sess-a')).body, { ok: true, unet: 'a-only.safetensors', lora: true })
     // 路由从头到尾没碰全局默认：文件里只有会话覆盖，没有全局那一项
     const onDisk = JSON.parse(readFileSync(join(home, 'comfyui-link', 'draw-scope.json'), 'utf8'))
@@ -386,7 +386,7 @@ test('/api/comfyui/draw-scope：每个会话各存一份生图偏好，互不影
 
 test('/api/comfyui/draw-scope：LoRA 开关按会话隔离（k142）', async () => {
   await withTemporaryHome(async (home) => {
-    const { routes } = boot({ baseUrl: 'http://127.0.0.1:1', timeoutMs: 2000 })
+    const { routes } = boot({ baseUrl: 'http://127.0.0.1:1', timeoutMs: 2000 }, { useEnvHome: true })
     const { get, post } = drawScopeRoute(routes)
 
     // 新会话默认开
@@ -416,7 +416,7 @@ test('/api/comfyui/draw-scope：LoRA 开关按会话隔离（k142）', async () 
     assert.equal('lora' in onDisk, false, '不该把 LoRA 开关写进全局')
 
     // 重启后仍然按会话：A 关、B 开
-    const again = drawScopeRoute(boot({ baseUrl: 'http://127.0.0.1:1', timeoutMs: 2000 }).routes)
+    const again = drawScopeRoute(boot({ baseUrl: 'http://127.0.0.1:1', timeoutMs: 2000 }, { useEnvHome: true }).routes)
     assert.equal((await again.get('sess-a')).body.lora, false)
     assert.equal((await again.get('sess-b')).body.lora, true)
     // 从没出现过的会话仍是默认开 —— 不从别的会话继承「关」
@@ -427,7 +427,7 @@ test('/api/comfyui/draw-scope：LoRA 开关按会话隔离（k142）', async () 
 test('profile 里残留的 draw.lora 不再被读：LoRA 闸门只看本会话（k142）', async () => {
   await withTemporaryHome(async () => {
     // 旧版本可能把 lora:false 写进过全局配置；现在它必须完全失效
-    const { routes } = boot({ baseUrl: 'http://127.0.0.1:1', timeoutMs: 2000, draw: { lora: false } })
+    const { routes } = boot({ baseUrl: 'http://127.0.0.1:1', timeoutMs: 2000, draw: { lora: false } }, { useEnvHome: true })
     const { get, post } = drawScopeRoute(routes)
     assert.equal((await get('sess-a')).body.lora, true, '全局残留的 draw.lora 不该影响新会话')
 
@@ -1030,7 +1030,7 @@ test('默认配置下 img2img / upscale 两关会被拦；LoRA 默认开（k142�
 
 test('LoRA 按会话关掉后闸门生效，文案指向对话栏（不是设置页）', async () => {
   await withTemporaryHome(async () => {
-    const { tools, routes } = boot({ baseUrl: 'http://127.0.0.1:1', timeoutMs: 2000 })
+    const { tools, routes } = boot({ baseUrl: 'http://127.0.0.1:1', timeoutMs: 2000 }, { useEnvHome: true })
     const { post } = drawScopeRoute(routes)
     // 建一个带会话 id 的 exec；默认（没记录）是开 —— 不该被拦
     const exec = createExec()

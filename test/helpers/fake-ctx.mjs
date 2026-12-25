@@ -15,13 +15,21 @@
  * ============================================================================
  */
 
-export function createFakeCtx() {
+import { mkdtempSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+
+export function createFakeCtx({ useEnvHome = false } = {}) {
   const tools = new Map()
   const sections = []
   const routes = []
   const effects = []
+  // 每个假 ctx 一份独立临时 DSH_HOME；绝不碰真实 ~/.dsh。
+  // 只有显式 useEnvHome 的测试（draw-scope 的 withTemporaryHome）才让 env 优先。
+  const fakeHome = mkdtempSync(join(tmpdir(), 'dsh-comfy-fakehome-'))
 
   const ctx = {
+    dshHomePath: (...segments) => join((useEnvHome && process.env.DSH_HOME?.trim()) || fakeHome, ...segments),
     tools: {
       register(definition) {
         if (tools.has(definition.name)) throw new Error(`工具名重复：${definition.name}`)

@@ -26,7 +26,7 @@ const plugin = await import('../index.js')
 
 function boot(root) {
   const fake = createFakeCtx()
-  plugin.apply(fake.ctx, { outputRoot: root, baseUrl: 'http://127.0.0.1:1', timeoutMs: 2000 })
+  plugin.apply(fake.ctx, { outputRoot: root, baseUrl: 'http://127.0.0.1:1', timeoutMs: 2000 }, { defaultKnowledgeDir: root })
   return fake
 }
 
@@ -367,6 +367,6 @@ function exec() {
 }
 
 async function toolsGet(root, id) {
-  const store = createWorkflowKnowledgeStore({ root })
+  const store = createWorkflowKnowledgeStore({ getKbDir: async () => root })
   return store.get(id)
 }
