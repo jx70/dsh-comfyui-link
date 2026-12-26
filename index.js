@@ -98,6 +98,34 @@ import {
   safeFilename,
   historyToRecord,
 } from './lib/workspace-store.mjs'
+import {
+  MODEL_CATEGORIES,
+  categoryRoots,
+  createModelCatalogStore,
+  defaultModelCatalogPath,
+  listModelFiles,
+  lookupCivitaiByHash,
+  normalizeFolderPaths,
+  resolveModelPairing,
+  sha256File,
+  triggerWordsFromMetadata,
+} from './lib/model-catalog.mjs'
+import { readSafetensorsHeader } from './lib/model-engine/safetensors-reader.mjs'
+import {
+  FIT_STATUS,
+  FIT_TIMEOUT_MS,
+  decideLoraFit,
+  graphBaseModelName,
+  graphLoraNames,
+  resolveFitContext,
+} from './lib/model-fit.mjs'
+import {
+  DEFAULT_LORA_STRENGTH_FALLBACK,
+  defaultLoraKeysForBase,
+  injectLorasIntoGraph,
+  strengthFromLoraDoc,
+} from './lib/default-lora.mjs'
+import { hasDeploymentProfile, resolveArchitecture } from './lib/model-engine/architecture-registry.mjs'
 
 export const name = 'comfyui'
 export const inject = ['tools', 'systemPrompt']
@@ -146,6 +174,9 @@ export const Config = z.object({
     dir: z.string().default('').description('LoRA 提示词文档目录；绝对路径直接用，相对路径相对 ComfyUI 的 output；留空＝不查文档'),
     maxChars: z.number().step(1).min(200).max(20000).default(10000)
       .description('一篇文档最多并入 prompt 多少字（默认 10000；设置页不提供该选项，提示词字数不要超过1万）；超了按空行/换行/逗号边界收口，不切半个 tag'),
+  }).volatile(),
+  civitai: z.object({
+    proxy: z.string().default('').description('Civitai 访问代理（如 http://127.0.0.1:<PORT>）；留空＝直连'),
   }).volatile(),
 })
 
@@ -281,6 +312,7 @@ function readFeatureConfig(config) {
   const draw = unwrapVolatile(config?.draw) ?? {}
   const output = unwrapVolatile(config?.output) ?? {}
   const loraDocs = unwrapVolatile(config?.loraDocs) ?? {}
+  const civitai = unwrapVolatile(config?.civitai) ?? {}
   return {
     review: {
       enabled: review.enabled === true,
@@ -304,6 +336,9 @@ function readFeatureConfig(config) {
       maxChars: Number.isInteger(loraDocs.maxChars)
         ? Math.min(LORA_DOC_CHARS_MAX, Math.max(LORA_DOC_CHARS_MIN, loraDocs.maxChars))
         : LORA_DOC_MAX_CHARS,
+    },
+    civitai: {
+      proxy: typeof civitai.proxy === 'string' ? civitai.proxy.trim() : '',
     },
   }
 }
@@ -1749,7 +1784,7 @@ function dedupeAliases(list) {
 /**
  * 一个 LoRA 文件都有哪些叫法。三个来源，按可靠性排序：
  *   1. 文件名自身的词（kazami_haru → kazami / haru）
- *   2. **同一个文件夹里**那篇文档的标题别名（yume-anima.safetensors 与
+ *   2. **同一个文件夹里**那篇文档的标题别名（fake-yume-anima.safetensors 与
  *      `星野梦梦_Anima_LoRA_提示词清单.txt` 并排摆放 → 中文/日文/罗马音全拿到）
  *   3. 文档文件名本身（`神崎樱.txt`、`幻想计划 露娜.txt`）
  *
@@ -2420,6 +2455,18 @@ const WORKSPACE_IMAGE_ROUTE = '/api/comfyui/workspace/image'
 const WORKSPACE_SUBMIT_ROUTE = '/api/comfyui/workspace/submit'
 /** POST /api/comfyui/workspace/delete —— 从产出图片 / 队列里删除一张图 */
 const WORKSPACE_DELETE_ROUTE = '/api/comfyui/workspace/delete'
+/** POST /api/comfyui/workspace/lora-fit —— 给工作流页 LoRA 下拉算适配清单 */
+const WORKSPACE_LORA_FIT_ROUTE = '/api/comfyui/workspace/lora-fit'
+
+// ── 模型页（会话视图「ComfyUI」页的第 4 个子页签）的数据路由 ──────────────────
+/** GET /api/comfyui/model-catalog —— 本机模型清单 + Civitai 信息 + 搭配建议 */
+const MODEL_CATALOG_ROUTE = '/api/comfyui/model-catalog'
+/** POST /api/comfyui/model-catalog/refresh —— 重扫目录、清掉「查无此模型」缓存再补一次 */
+const MODEL_CATALOG_REFRESH_ROUTE = '/api/comfyui/model-catalog/refresh'
+/** POST /api/comfyui/model-catalog/pairing —— 记住用户为某个模型手选的 VAE / 文本编码器 */
+const MODEL_CATALOG_PAIRING_ROUTE = '/api/comfyui/model-catalog/pairing'
+/** POST /api/comfyui/model-catalog/default-lora —— 勾选 / 取消某个 LoRA 为默认挂载 */
+const MODEL_CATALOG_DEFAULT_LORA_ROUTE = '/api/comfyui/model-catalog/default-lora'
 
 // ── 唯一一条会「等用户点按钮」的路由 ──────────────────────────────────────
 // 设置页的「选择」按钮要弹的是**系统原生**文件夹选择框，而原生对话框只能开在
@@ -2773,7 +2820,7 @@ export function apply(ctx, config, options = {}) {
    *
    * @returns {{pick:string, note:string}}
    */
-  async function resolveAutoLora(prompt, signal) {
+  async function resolveAutoLora(prompt, signal, options = {}) {
     let loras = []
     try {
       const index = await client.modelIndex({ signal })
@@ -2786,21 +2833,37 @@ export function apply(ctx, config, options = {}) {
     }
     const docs = await loadDocAliasInputs(signal)
     const matched = matchLoraForPrompt(prompt, loras, docs)
-    if (matched.pick) return { pick: matched.pick, note: '' }
-    if (matched.candidates.length === 0) {
+    // 先按适配过滤，再沿用「只认唯一命中」的口径；剔完不剩就照常出图并说明。
+    const accept = typeof options.accept === 'function' ? options.accept : null
+    const candidates = []
+    const excluded = []
+    for (const item of matched.candidates) {
+      if (accept && !await accept(item.file)) excluded.push(item)
+      else candidates.push(item)
+    }
+    if (candidates.length === 1) return { pick: candidates[0].file, note: '' }
+    if (candidates.length === 0) {
+      if (excluded.length > 0) {
+        const named = excluded.slice(0, 4).map((item) => item.file).join('、')
+        return {
+          pick: '',
+          note: `LoRA：prompt 认出的 ${excluded.length} 个候选（${named}）都与当前生图模型不适配，这次没挂。`
+            + '要么换适配的生图模型，要么直接传文件名。',
+        }
+      }
       return {
         pick: '',
         note: `LoRA：prompt 里没认出能对上 loras 名单的角色名（看了 ${matched.considered} 个 lora），这次没挂。`
           + '要么直接传文件名，要么先调 comfy_models 看有哪些 lora 与别名。',
       }
     }
-    const named = matched.candidates
+    const named = candidates
       .slice(0, 4)
       .map((item) => `${item.file}（命中「${item.hit.join('、')}」）`)
       .join('；')
     return {
       pick: '',
-      note: `LoRA：prompt 里认出了 ${matched.candidates.length} 个候选（${named}），不替你猜 —— 这次没挂，`
+      note: `LoRA：prompt 里认出了 ${candidates.length} 个候选（${named}），不替你猜 —— 这次没挂，`
         + '要挂哪个就把文件名传给 lora。',
     }
   }
@@ -2870,7 +2933,8 @@ export function apply(ctx, config, options = {}) {
     // 取段要看整篇原文（chosen.raw），不能用打分时那段（那是给「像不像提示词」判形态用的）
     const section = composeDocSection(chosen.raw ?? '', { maxChars, prompt })
     return {
-      configured: true, dir, maxChars, mode, doc: chosen.doc, score: chosen.score, reasons: chosen.reasons,
+      configured: true, dir, maxChars, mode, doc: chosen.doc, docRaw: chosen.raw ?? '',
+      score: chosen.score, reasons: chosen.reasons,
       ranked: top, count: docs.length, promptish, scanned: ranked.scanned,
       text: section.text,
       negative: section.negative,
@@ -3597,6 +3661,8 @@ export function apply(ctx, config, options = {}) {
       let injectedNode = null
       // 挂 LoRA 时提示词文档的结论，最后拼进结果文本（没查就留空）
       let loraDocNote = ''
+      // 默认 LoRA 的挂载 / 跳过说明
+      let defaultLoraNote = ''
       // 解析出的模型搭配（含 warnings），在结果文本里交代搭配提醒；graph 模式为 null
       let models = null
       // 用户是否明确指定了生图模型（绘图控件选中或工具传了 unet）——决定失败时是否禁止换模型
@@ -3631,7 +3697,20 @@ export function apply(ctx, config, options = {}) {
           }
         }
         edgeLoraNames = loraNames
-        if (loraNames.length > 0) {
+        // 默认 LoRA：未显式传 lora 且会话 LoRA 开关开启时，注入采样器 MODEL 链路
+        if (!args.lora && await loraAllowedFor(exec)) {
+          const resolved = await resolveDefaultLoras(graphBaseModelName(graph), signal, args.lora_strength)
+          if (resolved.chain.length > 0) {
+            const injected = injectLorasIntoGraph(graph, resolved.chain)
+            if (injected.ok) {
+              for (const item of resolved.chain) if (!edgeLoraNames.includes(item.name)) edgeLoraNames.push(item.name)
+              defaultLoraNote = resolved.notes.join('\n')
+            } else {
+              defaultLoraNote = `默认 LoRA 未注入：${injected.reason}。`
+            }
+          } else if (resolved.notes.length > 0) defaultLoraNote = resolved.notes.join('\n')
+        }
+        if (edgeLoraNames.length > 0) {
           if ((args.lora_doc ?? 'auto') === 'off') {
             loraDocNote = '提示词文档：这次传了 lora_doc:"off"，跳过了文档。'
           } else {
@@ -3641,7 +3720,7 @@ export function apply(ctx, config, options = {}) {
               ?? Object.entries(graph).find(([, n]) => n?.class_type === 'CLIPTextEncode')?.[0]
               ?? Object.entries(graph).find(([, n]) => String(n?.class_type ?? '').includes('TextEncodeQwenImage'))?.[0]
             const negativeTarget = findNegativeNode(graph, positiveTarget)
-            for (const loraName of loraNames) {
+            for (const loraName of edgeLoraNames) {
               const lookup = await lookupLoraDoc(loraName, signal, args.prompt ?? '')
               const positiveNode = positiveTarget ? graph[positiveTarget] : null
               const wrotePositive = appliedCanWrite(positiveTarget, lookup.text)
@@ -3690,6 +3769,19 @@ export function apply(ctx, config, options = {}) {
               seen.add(name); edgeLoraNames.push(name)
             }
           }
+        }
+        // 默认 LoRA：未显式传 lora 且会话 LoRA 开关开启时，注入采样器 MODEL 链路
+        if (!args.lora && await loraAllowedFor(exec)) {
+          const resolved = await resolveDefaultLoras(graphBaseModelName(graph), signal, args.lora_strength)
+          if (resolved.chain.length > 0) {
+            const injected = injectLorasIntoGraph(graph, resolved.chain)
+            if (injected.ok) {
+              for (const item of resolved.chain) if (!edgeLoraNames.includes(item.name)) edgeLoraNames.push(item.name)
+              defaultLoraNote = resolved.notes.join('\n')
+            } else {
+              defaultLoraNote = `默认 LoRA 未注入：${injected.reason}。`
+            }
+          } else if (resolved.notes.length > 0) defaultLoraNote = resolved.notes.join('\n')
         }
         // edit 复用原工作流时同样兑现「挂了 LoRA 就必须用提示词文档」。
         // 写进 rewritePrompt 刚命中的正面节点，负面从 KSampler.negative 反查。
@@ -3746,7 +3838,12 @@ export function apply(ctx, config, options = {}) {
         // 既去查一篇「叫 auto 的 LoRA」的文档，还会在工作流里插一个 lora_name="auto" 的节点。
         let autoLora = ''
         if (args.lora === 'auto') {
-          const resolvedAuto = await resolveAutoLora(args.prompt ?? '', signal)
+          const autoBase = await predictedBaseName(exec, args, signal)
+          const resolvedAuto = await resolveAutoLora(args.prompt ?? '', signal, {
+            accept: autoBase
+              ? async (loraName) => (await fitVerdictFor(loraName, autoBase)).status !== FIT_STATUS.UNFIT
+              : null,
+          })
           autoLora = resolvedAuto.pick
           if (resolvedAuto.pick) args = { ...args, lora: resolvedAuto.pick }
           else {
@@ -3761,23 +3858,44 @@ export function apply(ctx, config, options = {}) {
             : 'LoRA 没开启：这个会话关掉了 LoRA（开关按会话存，只对关掉它的那个会话生效）—— 在输入框左侧的绘图控件里点开再来。')
         }
 
+        const loraOn = await loraAllowedFor(exec)
+        const allowDoc = (args.lora_doc ?? 'auto') !== 'off'
+        // 显式 lora / auto 优先；都没有时按底模取默认 LoRA（按勾选时间先后）
+        let loraChain = []
+        if (args.lora) {
+          loraChain = [{
+            name: args.lora,
+            strength: await resolveLoraStrength(args.lora, signal, args.lora_strength, allowDoc),
+          }]
+        } else if (loraOn) {
+          const resolved = await resolveDefaultLoras(
+            await predictedBaseName(exec, args, signal), signal, args.lora_strength, allowDoc,
+          )
+          loraChain = resolved.chain
+          defaultLoraNote = resolved.notes.join('\n')
+        }
+
         // 挂 LoRA 时先看一遍提示词文档（纯本地读文件，不联网），
         // 所以放在 modelIndex 之前 —— 服务没跑也能先把文档读出来。
         // 设置里没选目录时 lookupLoraDoc 一个文件都不读，但结果里会交代「没查」。
-        if (args.lora) {
-          if ((args.lora_doc ?? 'auto') === 'off') {
+        if (loraChain.length > 0) {
+          if (!allowDoc) {
             loraDocNote = '提示词文档：这次传了 lora_doc:"off"，跳过了文档。'
           } else {
-            const lookup = await lookupLoraDoc(args.lora, signal, args.prompt ?? '')
-            const applied = applyLoraDoc(lookup)
-            loraDocNote = applied.note
-            if (applied.prompt.length > 0) {
-              args = { ...args, prompt: composeLoraPrompt(args.prompt, applied.prompt) }
+            const notes = []
+            for (const item of loraChain) {
+              const lookup = await lookupLoraDoc(item.name, signal, args.prompt ?? '')
+              const applied = applyLoraDoc(lookup)
+              if (applied.note) notes.push(applied.note)
+              if (applied.prompt.length > 0) {
+                args = { ...args, prompt: composeLoraPrompt(args.prompt, applied.prompt) }
+              }
+              // 文档里的「负面：」那段并进 negative prompt，不再只喂正面
+              if (applied.negative.length > 0) {
+                args = { ...args, negative: composeNegative(args.negative ?? DEFAULT_NEGATIVE, applied.negative) }
+              }
             }
-            // 文档里的「负面：」那段并进 negative prompt，不再只喂正面
-            if (applied.negative.length > 0) {
-              args = { ...args, negative: composeNegative(args.negative ?? DEFAULT_NEGATIVE, applied.negative) }
-            }
+            loraDocNote = notes.join('\n')
           }
         }
 
@@ -3818,6 +3936,7 @@ export function apply(ctx, config, options = {}) {
             sampler: args.sampler ?? 'euler',
             scheduler: args.scheduler ?? 'simple',
             filenamePrefix: 'dsh/img2img',
+            loras: loraChain,
           })
         } else {
           graph = buildTxt2Img({
@@ -3833,14 +3952,15 @@ export function apply(ctx, config, options = {}) {
             sampler: args.sampler ?? 'euler',
             scheduler: args.scheduler ?? 'simple',
             filenamePrefix: 'dsh/comfy',
-            lora: args.lora || undefined,
-            loraStrength: args.lora_strength ?? 0.8,
+            loras: loraChain,
           })
         }
       } else {
         throw new Error(`不认识的 mode "${mode}"，只能是 template、img2img 或 graph`)
       }
 
+      // 所有模式统一在提交前核对工作流里的 LoRA 与生图模型是否适配；不适配直接拦下。
+      await enforceGraphLoraFit(graph)
       const submitted = await submitAndIndex(graph, { signal, title: args.title ?? '', params: extractWorkflowParams(graph) })
       if (!submitted.ok) {
         const detail = submitted.nodeErrors
@@ -3894,16 +4014,19 @@ export function apply(ctx, config, options = {}) {
             `${latent.width}×${latent.height} ×${latent.batch_size} · ${samplerNode.steps} 步 · CFG ${samplerNode.cfg}`
             + ` · ${samplerNode.sampler_name}/${samplerNode.scheduler} · seed ${samplerNode.seed}`,
           )
-          const loraNode = isCkpt ? graph[8] : graph[10]
-          if (loraNode) lines.push(`LoRA：${loraNode?.inputs?.lora_name}`)
+          const loraNodes = Object.values(graph)
+            .filter((node) => node?.class_type === 'LoraLoader' || node?.class_type === 'LoraLoaderModelOnly')
+          if (loraNodes.length > 0) lines.push(`LoRA：${loraNodes.map((node) => node.inputs?.lora_name).join('、')}`)
         }
       } else if (injectedNode !== null) {
         lines.push(`提示词写进了节点 ${injectedNode}`)
       }
+      // 默认 LoRA 的挂载 / 跳过说明
+      if (defaultLoraNote) lines.push(defaultLoraNote)
       // 挂 LoRA 时把文档那笔账交代清楚：命中了哪篇 / 没命中 / 目录没配
       if (loraDocNote) lines.push(loraDocNote)
       // 没挂 LoRA 也别装没事：配了文档目录却说不知道该挂谁，是最容易「图不像」的场景
-      if (!loraDocNote && !args.lora && edgeLoraNames.length === 0 && features.loraDocs.dir) {
+      if (!loraDocNote && !defaultLoraNote && !args.lora && edgeLoraNames.length === 0 && features.loraDocs.dir) {
         lines.push('提示词文档：这次没传 lora，没读文档。画具体角色就传 lora:"auto"（按角色名挑），或直接把 LoRA 文件名给 lora。')
       }
       lines.push('')
@@ -4242,7 +4365,13 @@ export function apply(ctx, config, options = {}) {
       // 只认唯一命中：认不出就照常重画并在结果里说明，认出多个就列候选，绝不瞎挂。
       let lora = args.lora === 'auto' ? '' : args.lora
       if (args.lora === 'auto') {
-        const resolvedAuto = await resolveAutoLora(args.requirement ?? '', signal)
+        const reviewPick = await drawModelFor(exec)
+        const autoBase = reviewPick.model || await predictedBaseName(exec, {}, signal)
+        const resolvedAuto = await resolveAutoLora(args.requirement ?? '', signal, {
+          accept: autoBase
+            ? async (loraName) => (await fitVerdictFor(loraName, autoBase)).status !== FIT_STATUS.UNFIT
+            : null,
+        })
         lora = resolvedAuto.pick
         if (!lora) loraDocNote = resolvedAuto.note
       }
@@ -4251,20 +4380,38 @@ export function apply(ctx, config, options = {}) {
           ? `LoRA 没开启：lora:"auto" 挑中了 ${lora}，但这个会话的 LoRA 开关是关的 —— 让用户点开再来。`
           : 'LoRA 没开启：这个会话关掉了 LoRA（开关按会话存，只对关掉它的那个会话生效）—— 在输入框左侧的绘图控件里点开再来。')
       }
-      if (!lora && features.loraDocs.dir) {
+      const loraOn = await loraAllowedFor(exec)
+      const allowDoc = (args.lora_doc ?? 'auto') !== 'off'
+      let loraChain = []
+      let defaultLoraNote = ''
+      if (lora) {
+        loraChain = [{ name: lora, strength: await resolveLoraStrength(lora, signal, args.lora_strength, allowDoc) }]
+      } else if (loraOn) {
+        const resolved = await resolveDefaultLoras(
+          (await drawModelFor(exec)).model || await predictedBaseName(exec, {}, signal),
+          signal, args.lora_strength, allowDoc,
+        )
+        loraChain = resolved.chain
+        defaultLoraNote = resolved.notes.join('\n')
+      }
+      if (loraChain.length === 0 && features.loraDocs.dir) {
         loraDocNote = loraDocNote
           ? `${loraDocNote}\n提示词文档：这次没挂上 LoRA，没读文档。`
           : '提示词文档：这次没挂 LoRA，没读文档。'
       }
-      if (lora) {
-        if ((args.lora_doc ?? 'auto') === 'off') {
+      if (loraChain.length > 0) {
+        if (!allowDoc) {
           loraDocNote = '提示词文档：这次传了 lora_doc:"off"，跳过了文档。'
         } else {
-          const lookup = await lookupLoraDoc(lora, signal, args.requirement ?? '')
-          const applied = applyLoraDoc(lookup)
-          loraDocNote = applied.note
-          loraDocPrompt = applied.prompt
-          loraDocNegative = applied.negative
+          const notes = []
+          for (const item of loraChain) {
+            const lookup = await lookupLoraDoc(item.name, signal, args.requirement ?? '')
+            const applied = applyLoraDoc(lookup)
+            if (applied.note) notes.push(applied.note)
+            loraDocPrompt = composeLoraPrompt(loraDocPrompt, applied.prompt)
+            loraDocNegative = composeNegative(loraDocNegative, applied.negative)
+          }
+          loraDocNote = notes.join('\n')
         }
       }
       const reviewLog = []
@@ -4335,9 +4482,9 @@ export function apply(ctx, config, options = {}) {
           sampler: 'euler',
           scheduler: 'simple',
           filenamePrefix: 'dsh/review',
-          lora: lora || undefined,
-          loraStrength: args.lora_strength ?? 0.8,
+          loras: loraChain,
         })
+        await enforceGraphLoraFit(graph)
         current = await submitAndFetch(graph, signal)
       }
 
@@ -4347,6 +4494,7 @@ export function apply(ctx, config, options = {}) {
       ]
       if (referenceRef) lines.push('已附角色参考图，审图时一并比对角色还原度。')
       for (const warning of modelWarnings) lines.push(`搭配提醒：${warning}`)
+      if (defaultLoraNote) lines.push(defaultLoraNote)
       if (loraDocNote) lines.push(loraDocNote)
       lines.push('')
       for (const item of reviewLog) {
@@ -5157,6 +5305,27 @@ export function apply(ctx, config, options = {}) {
           unet: profile.models[0] ?? '',
           loras: profile.loras,
         })
+        // 统一口径：把旧的文件名兼容性结论换成本模块的三档「适配」判定，避免重复或互相打架。
+        const baseName = graphBaseModelName(parsed.graph) || deps.resolution?.unet || ''
+        const kept = deps.issues.filter((i) => !(i.kind === 'lora' && /不兼容|无法判定/.test(String(i.message))))
+        const fitIssues = []
+        if (baseName) {
+          for (const loraName of profile.loras) {
+            const v = await fitVerdictFor(loraName, baseName)
+            if (v.status === FIT_STATUS.UNFIT) {
+              fitIssues.push({
+                kind: 'lora', level: 'error',
+                message: `LoRA「${loraName}」与生图模型「${baseName}」不适配：${v.reason}`,
+              })
+            } else if (v.status === FIT_STATUS.UNKNOWN) {
+              fitIssues.push({
+                kind: 'lora', level: 'warn',
+                message: `LoRA「${loraName}」与生图模型「${baseName}」：${v.reason}，无法判定适配`,
+              })
+            }
+          }
+        }
+        deps = { ...deps, issues: [...kept, ...fitIssues] }
       }
       const verdict = validateWorkflow(parsed.graph, deps)
 
@@ -5271,6 +5440,667 @@ export function apply(ctx, config, options = {}) {
       }
     },
   })
+
+  // ── 17–22. 内嵌 lora-download skill 的 6 个工具 ──────────────────────────
+  // 整个 skill 原样带在插件包里（skills/lora-download/scripts/*.py + SKILL.md + references）。
+  // 运行时 spawn 本机 Python 去跑这些脚本：不依赖 DSH 里装没装那个 skill，也不用 Node 再实现一遍；
+  // 本机没有 Python 就在结果里直说。所有默认产物都落到 <DSH_HOME>/comfyui-link/lora-tools/，
+  // 不往插件包目录里写。
+  const SKILL_SCRIPT_DIR = join(PLUGIN_DIR, 'skills', 'lora-download', 'scripts')
+  const loraToolDefault = (name) => join(dshDataDir(ctx, 'comfyui-link', 'lora-tools'), name)
+  const pythonCandidates = process.platform === 'win32' ? ['python', 'py', 'python3'] : ['python3', 'python']
+
+  /** 跑一次解释器；找不到解释器（ENOENT）时 missing=true，调用方换下一个再试 */
+  function spawnPythonOnce(exe, argv, { cwd, timeoutMs, env }) {
+    return new Promise((resolvePromise) => {
+      let child
+      try {
+        child = spawn(exe, argv, { cwd, env, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true })
+      } catch (error) {
+        resolvePromise({ missing: error?.code === 'ENOENT', code: null, stdout: '', stderr: '', error })
+        return
+      }
+      const chunks = { stdout: [], stderr: [] }
+      let done = false
+      let timer = null
+      const finish = (result) => {
+        if (done) return
+        done = true
+        if (timer) clearTimeout(timer)
+        resolvePromise(result)
+      }
+      child.stdout?.on('data', (chunk) => chunks.stdout.push(chunk))
+      child.stderr?.on('data', (chunk) => chunks.stderr.push(chunk))
+      child.on('error', (error) => finish({ missing: error?.code === 'ENOENT', code: null, stdout: '', stderr: '', error }))
+      child.on('close', (code) => finish({
+        missing: false,
+        code: code ?? -1,
+        stdout: Buffer.concat(chunks.stdout).toString('utf8'),
+        stderr: Buffer.concat(chunks.stderr).toString('utf8'),
+      }))
+      if (Number.isFinite(timeoutMs) && timeoutMs > 0) {
+        timer = setTimeout(() => {
+          try { child.kill() } catch { /* 忽略 */ }
+          finish({
+            missing: false,
+            code: null,
+            timedOut: true,
+            stdout: Buffer.concat(chunks.stdout).toString('utf8'),
+            stderr: Buffer.concat(chunks.stderr).toString('utf8'),
+          })
+        }, timeoutMs)
+        timer.unref?.()
+      }
+    })
+  }
+
+  /** 用本机 Python 跑内嵌的 skill 脚本，返回可读结果（永远不 throw） */
+  async function runSkillScript(scriptName, scriptArgs, { timeoutMs = 15 * 60 * 1000 } = {}) {
+    const scriptPath = join(SKILL_SCRIPT_DIR, scriptName)
+    if (!existsSync(scriptPath)) {
+      return { ok: false, text: `内嵌的 lora-download 脚本不存在：${scriptPath}（插件包不完整）` }
+    }
+    // 默认产物都落在 <DSH_HOME>/comfyui-link/lora-tools/，先建好目录（脚本不会自己建父目录）
+    try {
+      await mkdir(dshDataDir(ctx, 'comfyui-link', 'lora-tools'), { recursive: true })
+    } catch { /* 建不出来就让脚本自己报错 */ }
+    for (const exe of pythonCandidates) {
+      const result = await spawnPythonOnce(exe, [scriptPath, ...scriptArgs], {
+        cwd: SKILL_SCRIPT_DIR,
+        timeoutMs,
+        env: { ...process.env, PYTHONIOENCODING: 'utf-8', PYTHONUTF8: '1' },
+      })
+      if (result.missing) continue
+      const output = [result.stdout, result.stderr]
+        .filter((t) => typeof t === 'string' && t.trim().length > 0)
+        .join('\n')
+        .trim()
+      const head = `$ ${exe} ${scriptPath} ${scriptArgs.join(' ')}`
+      const text = result.timedOut
+        ? `${head}\n执行超时（超过 ${Math.round(timeoutMs / 1000)}s，已结束进程）\n${output}`
+        : `${head}\n${output || '（无输出）'}\n退出码：${result.code}`
+      return { ok: result.code === 0, code: result.code, text: text.slice(0, 12000) }
+    }
+    return { ok: false, text: '本机找不到可用的 Python（试过 python / py / python3），内嵌的 lora-download 脚本跑不了。装好 Python 后再试。' }
+  }
+
+  /** 参数 → skill 脚本的 argv（只收字符串参数，空值不传） */
+  const flagOf = (value) => {
+    if (typeof value === 'string') return value.trim()
+    return ''
+  }
+
+  ctx.tools.register({
+    name: 'comfy_lora_scan',
+    description:
+      '扫描本机 LoRA 目录，生成带 SHA256 与 safetensors 头元数据的清单 JSONL（内嵌 lora-download skill 的 scan_lora.py）。'
+      + '递归找 .safetensors，默认只收 2–4000 MB 的文件，剔除 VAE / 文本编码器 / 放大模型 / ControlNet 等非 LoRA。',
+    parameters: params({
+      roots: { type: 'array', items: { type: 'string' }, description: '要扫描的 LoRA 根目录（可多个，填绝对路径）' },
+      out: s('清单 JSONL 输出路径；省略 = <DSH_HOME>/comfyui-link/lora-tools/lora_raw.jsonl'),
+      min_mb: n('最小文件大小（MB），默认 2'),
+      max_mb: n('最大文件大小（MB），默认 4000'),
+      skip_hash: { type: 'boolean', description: 'true = 只列文件不算哈希（快速盘点）' },
+    }, ['roots']),
+    output: output(),
+    async execute(args) {
+      const roots = Array.isArray(args.roots)
+        ? args.roots.map((r) => String(r ?? '').trim()).filter((r) => r.length > 0)
+        : []
+      if (roots.length === 0) return { text: '必须给 roots（要扫描的 LoRA 根目录，可多个）。' }
+      const out = flagOf(args.out) || loraToolDefault('lora_raw.jsonl')
+      const argv = ['--roots', ...roots, '--out', out]
+      if (Number.isFinite(Number(args.min_mb))) argv.push('--min-mb', String(Number(args.min_mb)))
+      if (Number.isFinite(Number(args.max_mb))) argv.push('--max-mb', String(Number(args.max_mb)))
+      if (args.skip_hash === true) argv.push('--skip-hash')
+      return { text: (await runSkillScript('scan_lora.py', argv)).text }
+    },
+  })
+
+  ctx.tools.register({
+    name: 'comfy_lora_lookup',
+    description:
+      '按 SHA256 到 Civitai 反查清单里的 LoRA，补齐模型名 / 触发词 / 底模 / 模型 ID（内嵌 lora-download skill 的 civitai_lookup.py）。'
+      + '结果按哈希缓存（404 也记成未收录，不反复重试）；相邻请求有间隔。',
+    parameters: params({
+      raw: s('scan_lora.py 的 JSONL；省略 = <DSH_HOME>/comfyui-link/lora-tools/lora_raw.jsonl'),
+      cache: s('哈希→Civitai 结果缓存 JSON；省略 = <DSH_HOME>/comfyui-link/lora-tools/civitai_hash.json'),
+      proxy: s('代理（如 http://127.0.0.1:<PORT>）；省略 = 用设置页的 Civitai 代理（留空直连）'),
+      sleep: n('相邻请求间隔秒，默认 0.4'),
+      limit: i('本次最多请求几条；0 = 不限'),
+    }, []),
+    output: output(),
+    async execute(args) {
+      const raw = flagOf(args.raw) || loraToolDefault('lora_raw.jsonl')
+      if (!existsSync(raw)) return { text: `找不到 ${raw}：先跑 comfy_lora_scan 生成清单。` }
+      const cache = flagOf(args.cache) || loraToolDefault('civitai_hash.json')
+      const argv = ['--raw', raw, '--cache', cache]
+      const proxy = flagOf(args.proxy) || readFeatureConfig(config).civitai.proxy
+      if (proxy) argv.push('--proxy', proxy)
+      if (Number.isFinite(Number(args.sleep))) argv.push('--sleep', String(Number(args.sleep)))
+      if (Number.isFinite(Number(args.limit))) argv.push('--limit', String(Math.max(0, Math.trunc(Number(args.limit)))))
+      return { text: (await runSkillScript('civitai_lookup.py', argv)).text }
+    },
+  })
+
+  ctx.tools.register({
+    name: 'comfy_lora_classify',
+    description:
+      '把扫描结果判成「底模 + 工具类 / 画风类 / 角色类」并产出 decisions.json 与待复核 review.json'
+      + '（内嵌 lora-download skill 的 classify_lora.py）。识别不出底模就落「未知」，不硬猜。',
+    parameters: params({
+      raw: s('scan_lora.py 的 JSONL；省略 = <DSH_HOME>/comfyui-link/lora-tools/lora_raw.jsonl'),
+      cache: s('Civitai 结果缓存；省略 = <DSH_HOME>/comfyui-link/lora-tools/civitai_hash.json'),
+      out: s('decisions.json 输出路径；省略 = <DSH_HOME>/comfyui-link/lora-tools/decisions.json'),
+      overrides: s('人工覆盖 JSON（按文件名或哈希）；省略 = 不读'),
+      review: s('待人工复核 review.json 输出路径；省略 = <DSH_HOME>/comfyui-link/lora-tools/review.json'),
+    }, []),
+    output: output(),
+    async execute(args) {
+      const raw = flagOf(args.raw) || loraToolDefault('lora_raw.jsonl')
+      if (!existsSync(raw)) return { text: `找不到 ${raw}：先跑 comfy_lora_scan 生成清单。` }
+      const argv = [
+        '--raw', raw,
+        '--cache', flagOf(args.cache) || loraToolDefault('civitai_hash.json'),
+        '--out', flagOf(args.out) || loraToolDefault('decisions.json'),
+        '--review', flagOf(args.review) || loraToolDefault('review.json'),
+      ]
+      const overrides = flagOf(args.overrides)
+      if (overrides) argv.push('--overrides', overrides)
+      return { text: (await runSkillScript('classify_lora.py', argv)).text }
+    },
+  })
+
+  ctx.tools.register({
+    name: 'comfy_lora_inventory',
+    description:
+      '把 decisions.json 汇总成 LoRA 清单 Excel（LoRA总表 / 分类总览 / 重复项 / 汇总 / 说明；可选待补清单）'
+      + '（内嵌 lora-download skill 的 build_inventory.py）。需要本机 Python 装好 openpyxl。',
+    parameters: params({
+      decisions: s('classify_lora.py 的 decisions.json；省略 = <DSH_HOME>/comfyui-link/lora-tools/decisions.json'),
+      out: s('Excel 输出路径；省略 = <DSH_HOME>/comfyui-link/lora-tools/LoRA清单_<日期>.xlsx'),
+      missing: s('待补清单 JSON（[{name,status,note}]）；省略 = 不加这张表'),
+      title: s('工作簿标题，默认 LoRA清单'),
+    }, []),
+    output: output(),
+    async execute(args) {
+      const decisions = flagOf(args.decisions) || loraToolDefault('decisions.json')
+      if (!existsSync(decisions)) return { text: `找不到 ${decisions}：先跑 comfy_lora_classify 生成决策文件。` }
+      const date = new Date()
+      const stamp = `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`
+      const argv = ['--decisions', decisions, '--out', flagOf(args.out) || loraToolDefault(`LoRA清单_${stamp}.xlsx`)]
+      if (flagOf(args.missing)) argv.push('--missing', flagOf(args.missing))
+      if (flagOf(args.title)) argv.push('--title', flagOf(args.title))
+      return { text: (await runSkillScript('build_inventory.py', argv)).text }
+    },
+  })
+
+  ctx.tools.register({
+    name: 'comfy_lora_download',
+    description:
+      '下载单个 LoRA / safetensors 到指定目录：内置三重查重 + SHA256 校验，失败自动删除半成品'
+      + '（内嵌 lora-download skill 的 download_lora.py）。目标已存在或清单里已同哈希会跳过；force=true 才覆盖。',
+    parameters: params({
+      url: s('下载地址（如 https://civitai.com/api/download/models/123456）'),
+      dest_dir: s('保存目录（绝对路径，如 <ComfyUI>/models/loras/<底模>/<分类>）'),
+      filename: s('保存文件名（如 xxx.safetensors）'),
+      sha256: s('期望 SHA256（强烈建议给；给了才会校验）'),
+      inventory: s('decisions.json / decisions_moved.json（查重用）；省略 = <DSH_HOME>/comfyui-link/lora-tools/decisions.json'),
+      proxy: s('代理（如 http://127.0.0.1:<PORT>）；省略 = 用设置页的 Civitai 代理（留空直连）'),
+      referer: s('Referer 头，默认 https://civitai.com/'),
+      force: { type: 'boolean', description: 'true = 忽略查重强制下载（会覆盖同名目标）' },
+    }, ['url', 'dest_dir', 'filename']),
+    output: output(),
+    async execute(args) {
+      const url = flagOf(args.url)
+      const destDir = flagOf(args.dest_dir)
+      const filename = flagOf(args.filename)
+      if (!url || !destDir || !filename) return { text: '必须给 url、dest_dir、filename。' }
+      const argv = ['--url', url, '--dest-dir', destDir, '--filename', filename]
+      if (flagOf(args.sha256)) argv.push('--sha256', flagOf(args.sha256))
+      if (flagOf(args.inventory)) argv.push('--inventory', flagOf(args.inventory))
+      const proxy = flagOf(args.proxy) || readFeatureConfig(config).civitai.proxy
+      if (proxy) argv.push('--proxy', proxy)
+      if (flagOf(args.referer)) argv.push('--referer', flagOf(args.referer))
+      if (args.force === true) argv.push('--force')
+      return { text: (await runSkillScript('download_lora.py', argv, { timeoutMs: 60 * 60 * 1000 })).text }
+    },
+  })
+
+  ctx.tools.register({
+    name: 'comfy_lora_archive',
+    description:
+      '按「底模 / 分类」把 LoRA 归档进子文件夹，重复副本单独隔离（内嵌 lora-download skill 的 archive_lora.py）。'
+      + '默认是 dry-run 预览，只写计划不移动；execute=true 才真正移动（copy=true 改为复制）。',
+    parameters: params({
+      decisions: s('classify_lora.py 的 decisions.json；省略 = <DSH_HOME>/comfyui-link/lora-tools/decisions.json'),
+      root: s('LoRA 根目录（ComfyUI 的 models/loras，绝对路径）'),
+      dup_dir: s('重复副本的隔离目录名，默认 _重复文件'),
+      out_log: s('移动日志输出路径；省略 = <DSH_HOME>/comfyui-link/lora-tools/move_log.json'),
+      out_decisions: s('移动后的决策文件输出路径；省略 = <DSH_HOME>/comfyui-link/lora-tools/decisions_moved.json'),
+      copy: { type: 'boolean', description: 'true = 复制而不是移动（保留原文件）' },
+      execute: { type: 'boolean', description: 'true = 真正移动/复制；省略或 false 只是 dry-run 预览' },
+    }, ['root']),
+    output: output(),
+    async execute(args) {
+      const root = flagOf(args.root)
+      if (!root) return { text: '必须给 root（LoRA 根目录）。' }
+      const decisions = flagOf(args.decisions) || loraToolDefault('decisions.json')
+      if (!existsSync(decisions)) return { text: `找不到 ${decisions}：先跑 comfy_lora_classify 生成决策文件。` }
+      const argv = [
+        '--decisions', decisions,
+        '--root', root,
+        '--out-log', flagOf(args.out_log) || loraToolDefault('move_log.json'),
+        '--out-decisions', flagOf(args.out_decisions) || loraToolDefault('decisions_moved.json'),
+      ]
+      if (flagOf(args.dup_dir)) argv.push('--dup-dir', flagOf(args.dup_dir))
+      if (args.copy === true) argv.push('--copy')
+      if (args.execute === true) argv.push('--execute')
+      return { text: (await runSkillScript('archive_lora.py', argv)).text }
+    },
+  })
+
+  // ── 模型页数据：本机模型目录扫描 + 哈希 / Civitai 反查缓存 + 搭配建议 ─────
+  const catalogStore = createModelCatalogStore({ filePath: defaultModelCatalogPath(ctx) })
+  const civitaiLookup = typeof options.civitaiLookup === 'function' ? options.civitaiLookup : lookupCivitaiByHash
+  const catalogRuntime = {
+    enriching: false,
+    currentKey: '',
+    folderPathsFailAt: 0,
+    errors: new Map(), // sha → 上次反查失败的时间（冷却期内不重复打 Civitai）
+    triggers: new Map(), // `${path}|${mtimeMs}` → 触发的 safetensors 兜底词
+  }
+  const CATALOG_SCAN_TTL_MS = 4000
+  const CATALOG_OFFLINE_RETRY_MS = 5000
+  const CATALOG_ERROR_COOLDOWN_MS = 60000
+
+  /** 这个文件在状态里的哈希（路径+大小+mtime 都对上才算命中） */
+  function catalogHashOf(state, file) {
+    const entry = state.hashes?.[file.path]
+    if (!entry || entry.size !== file.size || entry.mtimeMs !== file.mtimeMs) return ''
+    return typeof entry.sha256 === 'string' ? entry.sha256 : ''
+  }
+
+  /** 还需要后台补吗：没哈希 / 有哈希但还没查过 Civitai（且不在失败冷却期） */
+  function catalogNeedsWork(state, file) {
+    const sha = catalogHashOf(state, file)
+    if (!sha) return true
+    if (Object.prototype.hasOwnProperty.call(state.civitai, sha)) return false
+    const failedAt = catalogRuntime.errors.get(sha)
+    return !(failedAt && Date.now() - failedAt < CATALOG_ERROR_COOLDOWN_MS)
+  }
+
+  /** 读 safetensors 头拿触发词兜底（只读 header；按 路径+mtime 记在内存里） */
+  async function catalogMetaTriggers(file, roots) {
+    if (!/\.safetensors$/i.test(file.name)) return []
+    const cacheKey = `${file.path}|${file.mtimeMs}`
+    if (catalogRuntime.triggers.has(cacheKey)) return catalogRuntime.triggers.get(cacheKey)
+    let words = []
+    try {
+      const header = await readSafetensorsHeader({ path: file.path, roots: Array.isArray(roots) ? roots : [] })
+      if (header?.ok) words = triggerWordsFromMetadata(header.metadata)
+    } catch {
+      words = []
+    }
+    if (catalogRuntime.triggers.size > 500) catalogRuntime.triggers.clear()
+    catalogRuntime.triggers.set(cacheKey, words)
+    return words
+  }
+
+  /**
+   * 扫一遍模型目录：在线用 ComfyUI 的 folder_paths 拿目录并重新扫；离线沿用上次扫描。
+   * 4 秒内重复进来直接用上次结果（页面轮询不会把磁盘打满）。
+   */
+  async function catalogScan({ force = false } = {}) {
+    const state = await catalogStore.getState()
+    const fresh = Boolean(state.scan?.at) && (Date.now() - state.scan.at) < CATALOG_SCAN_TTL_MS
+    if (!force && fresh) return { state, online: state.scan.online !== false }
+    let folderPaths = null
+    if (Date.now() - catalogRuntime.folderPathsFailAt >= CATALOG_OFFLINE_RETRY_MS) {
+      try {
+        folderPaths = normalizeFolderPaths(await client.folderPaths({ signal: AbortSignal.timeout(settings.timeoutMs) }))
+        if (Object.keys(folderPaths).length === 0) folderPaths = null
+      } catch {
+        folderPaths = null
+      }
+      if (!folderPaths) catalogRuntime.folderPathsFailAt = Date.now()
+    }
+    if (!folderPaths) return { state, online: false }
+    const roots = categoryRoots(folderPaths)
+    const files = await listModelFiles(roots)
+    await catalogStore.setRoots(roots)
+    await catalogStore.setScan({ at: Date.now(), online: true, files })
+    return { state: await catalogStore.getState(), online: true }
+  }
+
+  /** 后台补齐：按文件从小到大，逐个算 SHA256 → 查 Civitai（不阻塞页面） */
+  function ensureCatalogEnrichment() {
+    if (catalogRuntime.enriching) return
+    catalogRuntime.enriching = true
+    const skip = new Set()
+    ;(async () => {
+      try {
+        for (;;) {
+          const state = await catalogStore.getState()
+          const files = Array.isArray(state.scan?.files) ? state.scan.files : []
+          const work = files
+            .filter((file) => !skip.has(file.key) && catalogNeedsWork(state, file))
+            .sort((a, b) => a.size - b.size)[0]
+          if (!work) break
+          catalogRuntime.currentKey = work.key
+          const info = await stat(work.path).catch(() => null)
+          // 扫描之后文件被换/删了：本轮跳过，下次刷新重新扫目录
+          if (!info || !info.isFile() || info.size !== work.size || info.mtimeMs !== work.mtimeMs) {
+            skip.add(work.key)
+            continue
+          }
+          let sha = catalogHashOf(state, work)
+          if (!sha) {
+            try {
+              sha = await sha256File(work.path)
+            } catch {
+              skip.add(work.key)
+              continue
+            }
+            await catalogStore.rememberHash(work.path, { size: work.size, mtimeMs: work.mtimeMs, sha256: sha })
+          }
+          const afterHash = await catalogStore.getState()
+          const failedAt = catalogRuntime.errors.get(sha)
+          const cooling = failedAt && Date.now() - failedAt < CATALOG_ERROR_COOLDOWN_MS
+          if (!Object.prototype.hasOwnProperty.call(afterHash.civitai, sha) && !cooling) {
+            const proxy = readFeatureConfig(config).civitai.proxy
+            const result = await civitaiLookup(sha, { proxy, timeoutMs: Math.max(8000, settings.timeoutMs) })
+            if (result?.ok) {
+              await catalogStore.rememberCivitai(sha, result.found ? result.record : null)
+              catalogRuntime.errors.delete(sha)
+            } else {
+              catalogRuntime.errors.set(sha, Date.now())
+            }
+          }
+        }
+      } catch {
+        /* 后台补齐失败不影响页面；下次刷新 / 打开页面再补 */
+      } finally {
+        catalogRuntime.enriching = false
+        catalogRuntime.currentKey = ''
+      }
+    })()
+  }
+
+  /** CLIPLoader.type 的合法值：在线取本机 object_info 的枚举，拿不到用内置兜底 */
+  async function catalogClipTypes(online) {
+    if (!online) return CLIP_TYPES.slice()
+    try {
+      const info = await client.nodeInfo('CLIPLoader', { signal: AbortSignal.timeout(settings.timeoutMs) })
+      const raw = info?.input?.required?.type ?? info?.input?.optional?.type
+      const list = Array.isArray(raw) && Array.isArray(raw[0]) ? raw[0].filter((v) => typeof v === 'string') : []
+      return list.length > 0 ? list : CLIP_TYPES.slice()
+    } catch {
+      return CLIP_TYPES.slice()
+    }
+  }
+
+  /** 模型页的一次快照（同时把后台补齐拉起来） */
+  async function modelCatalogSnapshot() {
+    const scanned = await catalogScan()
+    const online = scanned.online
+    const state = await catalogStore.getState()
+    const files = Array.isArray(state.scan?.files) ? state.scan.files : []
+    const namesByFolder = { vae: [], text_encoders: [] }
+    for (const file of files) {
+      if (file.folder === 'vae' || file.folder === 'text_encoders') namesByFolder[file.folder].push(file.rel)
+    }
+    const rootsByFolder = state.roots ?? {}
+    const counts = {}
+    for (const file of files) counts[file.folder] = (counts[file.folder] ?? 0) + 1
+
+    const entries = []
+    for (const file of files) {
+      const sha = catalogHashOf(state, file)
+      let lookedUp = false
+      let record = null
+      if (sha && Object.prototype.hasOwnProperty.call(state.civitai, sha)) {
+        lookedUp = true
+        record = state.civitai[sha] ?? null
+      }
+      const pairing = resolveModelPairing({
+        folder: file.folder,
+        rel: file.rel,
+        civitai: record,
+        filesByFolder: namesByFolder,
+      })
+      const user = state.pairings?.[file.key] ?? null
+      let triggers = record && Array.isArray(record.trainedWords) ? record.trainedWords.slice() : []
+      if (file.folder === 'loras' && triggers.length === 0) {
+        triggers = await catalogMetaTriggers(file, rootsByFolder[file.folder] ?? [])
+      }
+      let status = 'pending'
+      if (sha) {
+        if (lookedUp) status = record ? 'ready' : 'missing'
+        else if (catalogRuntime.errors.has(sha)) status = 'error'
+      }
+      entries.push({
+        key: file.key,
+        folder: file.folder,
+        rel: file.rel,
+        name: file.name,
+        size: file.size,
+        mtimeMs: file.mtimeMs,
+        sha256: sha,
+        status,
+        civitai: record,
+        triggers,
+        pairing: {
+          ...pairing,
+          user: user ? { vae: user.vae, clip: user.clip, clipType: user.clipType } : null,
+        },
+        defaultLora: Number.isFinite(state.defaultLoras?.[file.key]) ? state.defaultLoras[file.key] : null,
+      })
+    }
+
+    ensureCatalogEnrichment()
+    const features = readFeatureConfig(config)
+    const clipTypes = await catalogClipTypes(online)
+    const latest = await catalogStore.getState()
+    const hashed = files.filter((file) => catalogHashOf(latest, file) !== '').length
+    const fetched = files.filter((file) => {
+      const sha = catalogHashOf(latest, file)
+      return sha !== '' && Object.prototype.hasOwnProperty.call(latest.civitai, sha)
+    }).length
+    return {
+      ok: true,
+      online,
+      categories: MODEL_CATEGORIES.map((id) => ({ id, count: counts[id] ?? 0 })),
+      files: entries,
+      options: { vae: namesByFolder.vae, text_encoders: namesByFolder.text_encoders, clipTypes },
+      currentDraw: features.draw,
+      enriching: catalogRuntime.enriching,
+      progress: { total: files.length, hashed, fetched },
+    }
+  }
+
+  /** 手动刷新：重扫目录 + 把「查无此模型」的缓存清掉再补一次 */
+  async function refreshModelCatalog() {
+    await catalogStore.clearMissing()
+    catalogRuntime.errors.clear()
+    catalogRuntime.triggers.clear()
+    await catalogScan({ force: true })
+    ensureCatalogEnrichment()
+  }
+
+  /** 校验用户手选的搭配字段：长度有限、不带 NUL、不带反斜杠、没有 `..` 段 */
+  function validPairingValue(value) {
+    if (typeof value !== 'string') return false
+    if (value.length > 400 || value.includes('\0') || value.includes('\\')) return false
+    return !value.split('/').includes('..')
+  }
+
+  // ── LoRA 与生图模型的「适配」判定（三段式取数，统一给执行链 / 校验 / 编辑器用）──
+  const fitContextCache = new Map() // `${folder}|${name}` → { ctx, path, mtimeMs }
+
+  /** 按文件名找本机模型条目；缓存的 scan 为空时先扫一次 */
+  async function fitFileEntry(folder, name) {
+    const key = `${folder}|${name}`
+    let state = await catalogStore.getState()
+    let file = (state.scan?.files ?? []).find((f) => f.folder === folder && (f.name === name || f.rel === name))
+    if (file) return { state, file }
+    if ((state.scan?.files ?? []).length === 0) {
+      await catalogScan()
+      state = await catalogStore.getState()
+      file = (state.scan?.files ?? []).find((f) => f.folder === folder && (f.name === name || f.rel === name))
+    }
+    return { state, file }
+  }
+
+  /** 取某个文件的底模 / 架构族：缓存 → safetensors 头 → 按需哈希+Civitai */
+  async function fitContextFor(folder, name) {
+    if (typeof options.fitContextFor === 'function') {
+      return await options.fitContextFor(folder, name)
+    }
+    const cacheKey = `${folder}|${name}`
+    const { state, file } = await fitFileEntry(folder, name)
+    const info = file ? await stat(file.path).catch(() => null) : null
+    const hit = fitContextCache.get(cacheKey)
+    if (hit && hit.path === file?.path && hit.mtimeMs === info?.mtimeMs) return hit.ctx
+    const sha = file ? catalogHashOf(state, file) : ''
+    const cachedRecord = sha && Object.prototype.hasOwnProperty.call(state.civitai, sha)
+      ? state.civitai[sha]
+      : null
+    const roots = [...new Set(Object.values(state.roots ?? {}).flat().filter((p) => typeof p === 'string'))]
+    const ctx = await resolveFitContext({
+      folder,
+      name,
+      path: file?.path ?? '',
+      roots,
+      cachedRecord,
+      cachedSha: sha,
+      rememberHash: (p, fields) => catalogStore.rememberHash(p, fields),
+      rememberCivitai: (s, rec) => catalogStore.rememberCivitai(s, rec),
+      sha256File,
+      civitaiLookup,
+      proxy: readFeatureConfig(config).civitai.proxy,
+      timeoutMs: FIT_TIMEOUT_MS,
+    })
+    if (fitContextCache.size > 500) fitContextCache.clear()
+    fitContextCache.set(cacheKey, { ctx, path: file?.path ?? '', mtimeMs: info?.mtimeMs ?? 0 })
+    return ctx
+  }
+
+  /** 生图模型文件名 → 它落在 checkpoints 还是 diffusion_models */
+  async function fitBaseFolder(name) {
+    const ckpt = await fitFileEntry('checkpoints', name)
+    if (ckpt.file) return 'checkpoints'
+    return 'diffusion_models'
+  }
+
+  /** 一对 LoRA + 生图模型的适配判定 */
+  async function fitVerdictFor(loraName, baseName) {
+    const [loraCtx, baseCtx] = await Promise.all([
+      fitContextFor('loras', loraName),
+      fitContextFor(await fitBaseFolder(baseName), baseName),
+    ])
+    return decideLoraFit({
+      loraName,
+      loraBase: loraCtx.baseModel,
+      loraFamily: loraCtx.family,
+      baseName,
+      baseBase: baseCtx.baseModel,
+      baseFamily: baseCtx.family,
+    })
+  }
+
+  /** 不适配就抛错，阻止提交工作流；无法判定一律放行 */
+  async function enforceGraphLoraFit(graph) {
+    const baseName = graphBaseModelName(graph)
+    const loraNames = graphLoraNames(graph)
+    if (!baseName || loraNames.length === 0) return
+    for (const loraName of loraNames) {
+      const verdict = await fitVerdictFor(loraName, baseName)
+      if (verdict.status === FIT_STATUS.UNFIT) {
+        const loraLabel = verdict.loraBase || verdict.loraFamily || '底模未知'
+        const baseLabel = verdict.baseBase || verdict.baseFamily || '底模未知'
+        throw new Error(
+          `LoRA 与生图模型不适配：LoRA「${loraName}」（${loraLabel}）不能配生图模型「${baseName}」（${baseLabel}）。`
+          + `${verdict.reason}。请换适配的 LoRA 或生图模型。`,
+        )
+      }
+    }
+  }
+
+  /** 预测本次会用的生图模型（auto 过滤候选时用；与 resolveModels 的自动挑选口径一致） */
+  async function predictedBaseName(exec, args, signal) {
+    const chosen = (await drawModelFor(exec, args.unet)).model
+    if (chosen) return chosen
+    let index
+    try { index = await client.modelIndex({ signal }) } catch { return '' }
+    const unets = Array.isArray(index.diffusion_models) ? index.diffusion_models : []
+    const checkpoints = Array.isArray(index.checkpoints) ? index.checkpoints : []
+    const profiled = unets.filter((file) => {
+      const probe = resolveArchitecture(file)
+      return probe.known === true && hasDeploymentProfile(probe.architecture)
+    })
+    return profiled[0] || unets[0] || checkpoints[0] || ''
+  }
+
+  /** 单个 LoRA 的强度：显式参数优先，其次提示词文档的推荐/默认行，最后 0.8 */
+  async function resolveLoraStrength(loraName, signal, explicitStrength, allowDoc = true) {
+    if (explicitStrength !== undefined && explicitStrength !== null && explicitStrength !== '') {
+      const n = Number(explicitStrength)
+      return Number.isFinite(n) ? n : DEFAULT_LORA_STRENGTH_FALLBACK
+    }
+    if (allowDoc) {
+      try {
+        const lookup = await lookupLoraDoc(loraName, signal, '')
+        const parsed = strengthFromLoraDoc(lookup.docRaw)
+        if (parsed !== null) return parsed
+      } catch { /* 文档读不了就回退 */ }
+    }
+    return DEFAULT_LORA_STRENGTH_FALLBACK
+  }
+
+  /**
+   * 取当前生图模型底模对应的默认 LoRA 链（按勾选时间先后），逐条过适配硬闸。
+   * 只有双方 Civitai baseModel 原文相等才挂；归不出就不猜。
+   * @returns {{chain:Array<{name:string,strength:number}>, notes:string[]}}
+   */
+  async function resolveDefaultLoras(baseName, signal, explicitStrength, allowDoc = true) {
+    const state = await catalogStore.getState()
+    const defaults = state.defaultLoras ?? {}
+    const enabledKeys = Object.keys(defaults)
+      .filter((key) => key.startsWith('loras/') && Number.isFinite(defaults[key]))
+    if (enabledKeys.length === 0 || !baseName) return { chain: [], notes: [] }
+    const baseCtx = await fitContextFor(await fitBaseFolder(baseName), baseName)
+    const baseModel = String(baseCtx?.baseModel ?? '').trim()
+    if (!baseModel) return { chain: [], notes: [] }
+    const namesByKey = new Map()
+    for (const file of Array.isArray(state.scan?.files) ? state.scan.files : []) {
+      if (typeof file.key === 'string') namesByKey.set(file.key, file.name || file.key.slice('loras/'.length))
+    }
+    const loraBases = new Map()
+    await Promise.all(enabledKeys.map(async (key) => {
+      const name = namesByKey.get(key) ?? key.slice('loras/'.length)
+      const ctx = await fitContextFor('loras', name)
+      loraBases.set(key, String(ctx?.baseModel ?? '').trim())
+    }))
+    const keys = defaultLoraKeysForBase(baseModel, defaults, (key) => loraBases.get(key) ?? '')
+    const chain = []
+    const skipped = []
+    for (const key of keys) {
+      const name = namesByKey.get(key) ?? key.slice('loras/'.length)
+      const verdict = await fitVerdictFor(name, baseName)
+      if (verdict.status === FIT_STATUS.UNFIT) {
+        skipped.push(`「${name}」${verdict.reason}`)
+        continue
+      }
+      chain.push({ name, strength: await resolveLoraStrength(name, signal, explicitStrength, allowDoc) })
+    }
+    const notes = []
+    if (chain.length > 0) {
+      notes.push(`默认 LoRA：按底模 ${baseModel} 自动挂上 ${chain.map((c) => `${c.name}（强度 ${c.strength}）`).join('、')}。`)
+    }
+    if (skipped.length > 0) notes.push(`默认 LoRA 跳过不适配项：${skipped.join('；')}。`)
+    return { chain, notes }
+  }
 
   // ── 只读路由：设置页的审图模型清单 + 对话栏的生图模型清单 ──────────────
   // 浏览器半端没有 llm 服务、也没有 comfy 客户端（client 侧只有
@@ -5775,6 +6605,168 @@ export function apply(ctx, config, options = {}) {
       }), 'comfyui: /api/comfyui/workspace/delete 路由')
     } catch (error) {
       log(`删除产出图路由没挂上：${error?.message ?? error}`)
+    }
+
+    // ── 模型页：快照 / 重扫 / 用户搭配 ────────────────────────────────────
+    try {
+      scope.effect(() => connection.fetch.register({
+        path: MODEL_CATALOG_ROUTE,
+        methods: ['GET'],
+        requestBody: 'buffered',
+        fetch: async () => {
+          try {
+            return jsonResponse(await modelCatalogSnapshot())
+          } catch (error) {
+            return jsonResponse({ ok: false, error: explain(error) }, 500)
+          }
+        },
+      }), 'comfyui: /api/comfyui/model-catalog 路由')
+    } catch (error) {
+      log(`模型页快照路由没挂上：${error?.message ?? error}`)
+    }
+
+    try {
+      scope.effect(() => connection.fetch.register({
+        path: MODEL_CATALOG_REFRESH_ROUTE,
+        methods: ['POST'],
+        requestBody: 'buffered',
+        fetch: async () => {
+          try {
+            await refreshModelCatalog()
+            return jsonResponse({ ok: true })
+          } catch (error) {
+            return jsonResponse({ ok: false, reason: explain(error) }, 500)
+          }
+        },
+      }), 'comfyui: /api/comfyui/model-catalog/refresh 路由')
+    } catch (error) {
+      log(`模型页刷新路由没挂上：${error?.message ?? error}`)
+    }
+
+    try {
+      scope.effect(() => connection.fetch.register({
+        path: MODEL_CATALOG_PAIRING_ROUTE,
+        methods: ['POST'],
+        requestBody: 'buffered',
+        fetch: async (request) => {
+          let payload
+          try {
+            payload = JSON.parse(await request.text())
+          } catch {
+            return jsonResponse({ ok: false, reason: '请求体要是 JSON' }, 400)
+          }
+          const key = typeof payload?.key === 'string' ? payload.key.trim() : ''
+          if (key.length === 0 || key.length > 1024 || key.includes('\0')) {
+            return jsonResponse({ ok: false, reason: '模型 key 不合法' }, 400)
+          }
+          const fields = {}
+          for (const field of ['vae', 'clip', 'clipType']) {
+            const value = payload?.[field]
+            if (value !== undefined && !validPairingValue(value)) {
+              return jsonResponse({ ok: false, reason: `${field} 不合法` }, 400)
+            }
+            fields[field] = typeof value === 'string' ? value.trim() : ''
+          }
+          const state = await catalogStore.getState()
+          const known = Array.isArray(state.scan?.files) && state.scan.files.some((file) => file.key === key)
+          if (!known) return jsonResponse({ ok: false, reason: '这个模型不在当前扫描结果里' }, 404)
+          try {
+            const saved = await catalogStore.setPairing(key, fields)
+            return jsonResponse({ ok: true, pairing: saved })
+          } catch (error) {
+            return jsonResponse({ ok: false, reason: explain(error) }, 500)
+          }
+        },
+      }), 'comfyui: /api/comfyui/model-catalog/pairing 路由')
+    } catch (error) {
+      log(`模型页搭配路由没挂上：${error?.message ?? error}`)
+    }
+
+    try {
+      scope.effect(() => connection.fetch.register({
+        path: MODEL_CATALOG_DEFAULT_LORA_ROUTE,
+        methods: ['POST'],
+        requestBody: 'buffered',
+        fetch: async (request) => {
+          let payload
+          try {
+            payload = JSON.parse(await request.text())
+          } catch {
+            return jsonResponse({ ok: false, reason: '请求体要是 JSON' }, 400)
+          }
+          const key = typeof payload?.key === 'string' ? payload.key.trim() : ''
+          const enabled = payload?.enabled === true
+          if (key.length === 0 || key.length > 1024 || key.includes('\0') || !key.startsWith('loras/')) {
+            return jsonResponse({ ok: false, reason: 'LoRA key 不合法' }, 400)
+          }
+          const state = await catalogStore.getState()
+          const file = (Array.isArray(state.scan?.files) ? state.scan.files : []).find((item) => item.key === key)
+          if (!file || file.folder !== 'loras') {
+            return jsonResponse({ ok: false, reason: '这个 LoRA 不在当前扫描结果里' }, 404)
+          }
+          if (enabled) {
+            const ctx = await fitContextFor('loras', file.name)
+            if (!ctx?.baseModel) {
+              return jsonResponse({ ok: false, reason: '这个 LoRA 还没有 Civitai 底模信息，先等反查完成再勾' }, 422)
+            }
+          }
+          try {
+            const saved = await catalogStore.setDefaultLora(key, enabled)
+            return jsonResponse({ ok: true, defaultLora: saved })
+          } catch (error) {
+            return jsonResponse({ ok: false, reason: explain(error) }, 500)
+          }
+        },
+      }), 'comfyui: /api/comfyui/model-catalog/default-lora 路由')
+    } catch (error) {
+      log(`模型页默认 LoRA 路由没挂上：${error?.message ?? error}`)
+    }
+
+    // 工作流页 LoRA 下拉：按当前生图模型列出适配的 LoRA（与执行链同一套判定）
+    try {
+      scope.effect(() => connection.fetch.register({
+        path: WORKSPACE_LORA_FIT_ROUTE,
+        methods: ['POST'],
+        requestBody: 'buffered',
+        fetch: async (request) => {
+          let payload = {}
+          try {
+            payload = JSON.parse(await request.text()) || {}
+          } catch {
+            return jsonResponse({ ok: false, reason: '请求体要是 JSON' }, 400)
+          }
+          const model = typeof payload.model === 'string' ? payload.model.trim() : ''
+          const sessionId = typeof payload.sessionId === 'string' ? payload.sessionId.trim() : ''
+          let baseName = model
+          if (!baseName && sessionId) {
+            const got = await drawScopeStore.get(sessionId)
+            baseName = got.ok ? got.unet : ''
+          }
+          if (!baseName) {
+            baseName = await predictedBaseName(sessionId ? { sessionId } : null, {}, AbortSignal.timeout(settings.timeoutMs))
+          }
+          let state = await catalogStore.getState()
+          let loraNames = (state.scan?.files ?? []).filter((f) => f.folder === 'loras').map((f) => f.name)
+          if (loraNames.length === 0) {
+            await catalogScan()
+            state = await catalogStore.getState()
+            loraNames = (state.scan?.files ?? []).filter((f) => f.folder === 'loras').map((f) => f.name)
+          }
+          if (loraNames.length === 0) {
+            try { loraNames = await client.models('loras', { signal: AbortSignal.timeout(settings.timeoutMs) }) } catch { loraNames = [] }
+          }
+          const fits = {}
+          if (baseName) {
+            for (const name of loraNames) {
+              const v = await fitVerdictFor(name, baseName)
+              fits[name] = { status: v.status, reason: v.reason }
+            }
+          }
+          return jsonResponse({ ok: true, model: baseName, fits })
+        },
+      }), 'comfyui: /api/comfyui/workspace/lora-fit 路由')
+    } catch (error) {
+      log(`工作流页 LoRA 适配路由没挂上：${error?.message ?? error}`)
     }
   }
   if (typeof ctx.inject === 'function') {

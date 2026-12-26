@@ -11,7 +11,7 @@ const snapshot = {
   status: 'ready',
   runtime: { connected: true, comfyuiVersion: 'v0.46.3' },
   models: {
-    checkpoints: { status: 'ok', files: ['Illustrious-XL-v2.0.safetensors'] },
+    checkpoints: { status: 'ok', files: ['fake-illustrious-sdxl.safetensors'] },
     text_encoders: { status: 'ok', files: [] },
     vae: { status: 'ok', files: [] },
     diffusion_models: { status: 'ok', files: [] },
@@ -25,7 +25,7 @@ function modelDescriptor(architecture = 'sdxl') {
     architecture,
     confidence: { level: 'medium' },
     modelType: 'checkpoint',
-    filename: 'Illustrious-XL-v2.0.safetensors',
+    filename: 'fake-illustrious-sdxl.safetensors',
     evidence: [{ source: 'user', strength: 'strong', architecture }],
   }
 }

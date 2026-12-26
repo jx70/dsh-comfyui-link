@@ -12,7 +12,7 @@ function genEvidence(overrides = {}) {
     integrity: 'complete',
     evidenceSource: 'comfyui_execution',
     validationLevel: 'generation_verified',
-    modelIdentity: { filename: 'Illustrious-XL-v2.0.safetensors', architecture: 'sdxl', modelType: 'checkpoint' },
+    modelIdentity: { filename: 'fake-illustrious-sdxl.safetensors', architecture: 'sdxl', modelType: 'checkpoint' },
     modelFingerprint: 'model-fp-0001',
     workflowFingerprint: 'wf-fp-0001',
     runtimeFingerprint: 'rt-fp-0001',

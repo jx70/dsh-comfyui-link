@@ -11,12 +11,14 @@
 
 ## 特性
 
-- **16 个工具**覆盖探活 → 能力发现 → 工作流推荐/校验/修复 → 出图 → 取图 → 审图 → 放大 → 工作流分析 → 提示词编译 → 工作流知识学习，模型不用懂 ComfyUI 的 HTTP API。
+- **22 个工具**（含内嵌 lora-download skill 的 6 个 LoRA 工具）覆盖探活 → 能力发现 → 工作流推荐/校验/修复 → 出图 → 取图 → 审图 → 放大 → 工作流分析 → 提示词编译 → 工作流知识学习，模型不用懂 ComfyUI 的 HTTP API。
 - **能力发现**：`comfy_capabilities` 按任务用途反查本机真实模型与节点，避免 agent 凭世界知识滑向 Python/rembg 硬做。
 - **智能工作流引擎**：`comfy_workflow_recommend` 推荐 → `comfy_workflow_validate` 依赖预检 → `comfy_workflow_repair` 保守修复（补输出节点/补默认/移除断链，绝不改节点类型与连线语义）。
 - **Prompt Compiler**：`comfy_prompt` 把自然语言编译成结构化需求 + 正负提示词 + 冲突检测 + 版本，保留引号标出的原意；`comfy_run` 默认不自动编译。
 - **审图闭环**：`comfy_review` 8 维评分判定，不满意自动重画；给参考图还能比对角色还原度（评分仅供参考）。
 - **绘图模式** + **LoRA 提示词文档** + **会话视图「ComfyUI」页**（节点图可视化、图上改参重提交、反查工作流）。
+- **模型页**（会话视图「ComfyUI」页的第 4 个子页签）：左侧固定 14 类（带数量）、中间卡片网格、右侧详情抽屉；本机模型按完整 SHA256 到 Civitai by-hash 反查封面 / 底模 / 触发词 / 示例图（NSFW 原图直接显示）。扩散模型按架构规则自动配 VAE / 文本编码器（整合包显示「自带」；Anima、Krea 2 等没有规则的留空，由用户从本机文件里选），点「应用这套搭配」写进 `draw.vae` / `draw.clip` / `draw.clipType`。
+- **LoRA 与生图模型适配校验**：出图前按 Civitai 底模 → 架构族核对 LoRA 与生图模型，明确不适配直接拦下；判不出时放行并说明。工作流页 LoRA 下拉只列适配项，`lora:"auto"` 先过滤不适配候选，`comfy_workflow_validate` 同一套口径。
 - **统一任务管理**：Job Manager 统一登记/状态/并发上限/失败重试，终态不可再迁移。
 - **零宿主内部依赖**：`lib/*.mjs` 只用 Node 自带 `fetch`/`node:crypto`/`node:test`，可脱离 DSH 单独跑。
 
@@ -40,12 +42,19 @@
 | `comfy_workflow_validate` | 工作流兼容性预检（结构 + 模型/LoRA/VAE 依赖） |
 | `comfy_workflow_repair` | 保守修复（补输出节点/补默认/移除断链） |
 | `comfy_prompt` | 自然语言 → 结构化需求 + 正负提示词 + 冲突检测 + 版本 |
+| `comfy_lora_scan` | 扫描 LoRA 目录 → 带 SHA256 与 safetensors 元数据的清单 JSONL（内嵌 lora-download） |
+| `comfy_lora_lookup` | 按哈希到 Civitai 反查，补齐模型名 / 触发词 / 底模 / 模型 ID |
+| `comfy_lora_classify` | 判「底模 + 工具类 / 画风类 / 角色类」，产出 decisions.json 与 review.json |
+| `comfy_lora_inventory` | decisions.json → LoRA 清单 Excel（需要 openpyxl） |
+| `comfy_lora_download` | 查重 + 下载 + SHA256 校验（校验失败删半成品） |
+| `comfy_lora_archive` | 按「底模 / 分类」归档，重复副本隔离（默认 dry-run） |
 
 ## 前置条件
 
 - 跑得起来的 ComfyUI（默认 `http://127.0.0.1:8188`）
 - DSH `>= 0.2.0-rc.1`，Node `>= 22`
 - 内置模板两种加载方式：`diffusion_models` 走三件套（`UNETLoader + CLIPLoader + VAELoader`，需 `text_encoders` / `vae` 各一个）；`checkpoints` 整合包走 `CheckpointLoaderSimple`，一个文件就够
+- 内嵌的 6 个 `comfy_lora_*` 工具需要本机 Python（`python` / `py` / `python3`），`comfy_lora_inventory` 另需 `openpyxl`；模型页本身不需要 Python
 
 ## 安装
 
@@ -86,6 +95,7 @@ DSH 设置 → ComfyUI 桥。改动先攒成草稿，点**保存**才写进 prof
 | 输出 | `dir` | 空 | 图片另存目录，留空只留 ComfyUI 自己的 output；只能点「选择」，没有输入框 |
 | LoRA 提示词 | `dir` | 空 | 提示词文档目录，留空一个文件都不读 |
 | | `maxChars` | 10000 | 一篇文档最多并入多少字（提示词字数不要超过 1 万） |
+| Civitai | `proxy` | 空 | 模型页反查 Civitai 时用的 HTTP 代理（如 `http://127.0.0.1:<PORT>`），留空直连 |
 
 生图模型不在设置页里：每个会话在输入框左侧自己选，存 `<DSH_HOME>/comfyui-link/draw-scope.json`，留空＝自动（`diffusion_models` 第一个）。
 
@@ -119,7 +129,7 @@ DSH 设置 → ComfyUI 桥。改动先攒成草稿，点**保存**才写进 prof
 
 三种解决方式（任选其一）：
 
-1. **改选可识别模型或「自动」**：在绘图控件把生图模型改成文件名带系列关键词的（如 `Illustrious-XL-v2.0.safetensors`），或选「自动」用本机 `diffusion_models` 第一个（自动选择不触发严格闸门，会退回第一个并给 warning）。
+1. **改选可识别模型或「自动」**：在绘图控件把生图模型改成文件名带系列关键词的（如 `fake-illustrious-sdxl.safetensors`），或选「自动」用本机 `diffusion_models` 第一个（自动选择不触发严格闸门，会退回第一个并给 warning）。
 2. **显式指定 clipType / clip / vae**：`comfy_run` 传 `clipType`（如 `sdxl`）、`clip`、`vae`；或在 profile 的 `cordis.patch.yml` 的 `draw` 段写死这三个值。
 3. **改用 graph 模式**：`comfy_run mode="graph"` 传一份自带 `CheckpointLoaderSimple`（整合包）的 API 工作流，完全不经过系列推断。
 

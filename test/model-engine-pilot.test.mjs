@@ -18,13 +18,13 @@ import { labelModel } from '../lib/capabilities.mjs'
 // ── 已知架构 ───────────────────────────────────────────────────────────
 test('已知架构识别：sdxl / sd15 / flux / hunyuan / cascade / anima / krea', () => {
   const cases = [
-    ['Illustrious-XL-v2.0.safetensors', ARCHITECTURE.SDXL],
+    ['fake-illustrious-sdxl.safetensors', ARCHITECTURE.SDXL],
     ['sd15-unet.safetensors', ARCHITECTURE.SD15],
     ['flux-dev.safetensors', ARCHITECTURE.FLUX],
     ['hunyuan-video.safetensors', ARCHITECTURE.HUNYUAN],
     ['cascade-stage.safetensors', ARCHITECTURE.CASCADE],
-    ['anima-base-v1.0.safetensors', ARCHITECTURE.ANIMA],
-    ['Krea2-Turbo-fp8_v10.safetensors', ARCHITECTURE.KREA],
+    ['fake-anima.safetensors', ARCHITECTURE.ANIMA],
+    ['fake-krea2.safetensors', ARCHITECTURE.KREA],
   ]
   for (const [name, arch] of cases) {
     const r = detectArchitectureForDisplay(name)
@@ -46,7 +46,7 @@ test('未知架构保持 unknown，绝不回退成 stable_diffusion/sdxl', () =>
 
 // ── 弱证据不升级 ───────────────────────────────────────────────────────
 test('弱文件名证据不升级为高置信度（纯文件名最高 medium）', () => {
-  const r = detectArchitectureForDisplay('Illustrious-XL-v2.0.safetensors')
+  const r = detectArchitectureForDisplay('fake-illustrious-sdxl.safetensors')
   assert.equal(r.architecture, ARCHITECTURE.SDXL)
   assert.notEqual(r.confidence.level, 'high', '纯文件名不得给 high')
   assert.equal(r.confidence.level, 'medium')
@@ -61,7 +61,7 @@ test('文件名命中多个架构 → 保留 unknown + 冲突标记', () => {
 
 // ── anima 边界 ─────────────────────────────────────────────────────────
 test('anima：不因识别出 anima 就绑定 qwen 编码器或改变架构', () => {
-  const r = detectArchitectureForDisplay('anima-base-v1.0.safetensors')
+  const r = detectArchitectureForDisplay('fake-anima.safetensors')
   assert.equal(r.architecture, ARCHITECTURE.ANIMA)
   // pilot 只输出架构，不产出任何依赖/编码器选择
   assert.equal(r.textEncoder, undefined)
@@ -107,7 +107,7 @@ test('architectureTag：unknown 明说 unknown，绝不写 stable_diffusion', ()
 
 // ── 静态 ready ≠ 生成验证 ──────────────────────────────────────────────
 test('试点只产出 static_analyzed，绝不产出 generation_verified', () => {
-  const { records } = buildParityRecords(['Illustrious-XL-v2.0.safetensors', 'anima-base-v1.0.safetensors'], labelModel)
+  const { records } = buildParityRecords(['fake-illustrious-sdxl.safetensors', 'fake-anima.safetensors'], labelModel)
   for (const r of records) {
     assert.equal(r.validationLevel, 'static_analyzed')
     assert.notEqual(r.validationLevel, 'generation_verified')
@@ -119,7 +119,7 @@ test('试点只产出 static_analyzed，绝不产出 generation_verified', () =>
 // ── 新旧并行对照 ───────────────────────────────────────────────────────
 test('新旧结果同时保留，互不覆盖', () => {
   const { records, summary } = buildParityRecords(
-    ['Illustrious-XL-v2.0.safetensors', 'anima-base-v1.0.safetensors', 'totally-unknown.safetensors'],
+    ['fake-illustrious-sdxl.safetensors', 'fake-anima.safetensors', 'totally-unknown.safetensors'],
     labelModel,
   )
   assert.equal(summary.total, 3)
@@ -151,8 +151,8 @@ test('对照记录不含路径、完整元数据或敏感信息', () => {
 test('多次查询不重复读取模型文件（只吃文件名，不触 safetensors reader）', () => {
   clearDetectionCache()
   // detectArchitectureForDisplay 是同步纯函数：不返回 Promise、不做 I/O
-  const r1 = detectArchitectureForDisplay('Illustrious-XL-v2.0.safetensors', { now: 6000 })
-  const r2 = detectArchitectureForDisplay('Illustrious-XL-v2.0.safetensors', { now: 6001 })
+  const r1 = detectArchitectureForDisplay('fake-illustrious-sdxl.safetensors', { now: 6000 })
+  const r2 = detectArchitectureForDisplay('fake-illustrious-sdxl.safetensors', { now: 6001 })
   assert.equal(r1 instanceof Promise, false, '必须同步返回，无 I/O')
   assert.deepEqual(r1, r2, '同输入同输出（稳定、可缓存）')
   assert.equal(ARCHITECTURE_FOLDERS.includes('diffusion_models'), true)
@@ -167,11 +167,11 @@ test('多次查询不重复读取模型文件（只吃文件名，不触 safeten
 test('缓存命中：同一文件名第二次查询命中缓存，不重复计算', () => {
   clearDetectionCache()
   const before = getDetectionCacheStats()
-  const r1 = detectArchitectureForDisplay('Illustrious-XL-v2.0.safetensors', { now: 1000 })
+  const r1 = detectArchitectureForDisplay('fake-illustrious-sdxl.safetensors', { now: 1000 })
   const mid = getDetectionCacheStats()
   assert.equal(mid.misses, before.misses + 1, '首次是 miss')
   assert.equal(mid.size, 1)
-  const r2 = detectArchitectureForDisplay('Illustrious-XL-v2.0.safetensors', { now: 1001 })
+  const r2 = detectArchitectureForDisplay('fake-illustrious-sdxl.safetensors', { now: 1001 })
   const after = getDetectionCacheStats()
   assert.equal(after.hits, mid.hits + 1, '第二次命中')
   assert.equal(after.size, 1, '缓存条目数不增长')
@@ -182,18 +182,18 @@ test('缓存命中：同一文件名第二次查询命中缓存，不重复计�
 test('缓存失效：TTL 过期后重新计算', () => {
   clearDetectionCache()
   const t0 = 5000
-  detectArchitectureForDisplay('anima-base-v1.0.safetensors', { now: t0 })
+  detectArchitectureForDisplay('fake-anima.safetensors', { now: t0 })
   const expiredAt = t0 + DETECTION_CACHE_CONFIG.ttlMs + 1
   const before = getDetectionCacheStats()
-  const r = detectArchitectureForDisplay('anima-base-v1.0.safetensors', { now: expiredAt })
+  const r = detectArchitectureForDisplay('fake-anima.safetensors', { now: expiredAt })
   const after = getDetectionCacheStats()
   assert.equal(after.expired, before.expired + 1, '必须记为过期失效')
   assert.equal(r.architecture, ARCHITECTURE.ANIMA, '失效后结果仍正确')
   // TTL 内不失效
   clearDetectionCache()
-  detectArchitectureForDisplay('anima-base-v1.0.safetensors', { now: t0 })
+  detectArchitectureForDisplay('fake-anima.safetensors', { now: t0 })
   const inside = getDetectionCacheStats()
-  detectArchitectureForDisplay('anima-base-v1.0.safetensors', { now: t0 + DETECTION_CACHE_CONFIG.ttlMs - 1 })
+  detectArchitectureForDisplay('fake-anima.safetensors', { now: t0 + DETECTION_CACHE_CONFIG.ttlMs - 1 })
   assert.equal(getDetectionCacheStats().hits, inside.hits + 1, 'TTL 内仍是命中')
 })
 
@@ -210,9 +210,9 @@ test('缓存容量上限：超出 maxEntries 淘汰最旧条目', () => {
 
 test('缓存键用 basename：不同目录的同名文件共用一个条目，且不泄漏目录', () => {
   clearDetectionCache()
-  const a = detectArchitectureForDisplay('D:/models/checkpoints/Illustrious-XL-v2.0.safetensors', { now: 2000 })
+  const a = detectArchitectureForDisplay('D:/models/checkpoints/fake-illustrious-sdxl.safetensors', { now: 2000 })
   const st = getDetectionCacheStats()
-  detectArchitectureForDisplay('/other/place/Illustrious-XL-v2.0.safetensors', { now: 2001 })
+  detectArchitectureForDisplay('/other/place/fake-illustrious-sdxl.safetensors', { now: 2001 })
   assert.equal(getDetectionCacheStats().hits, st.hits + 1, '同名不同目录应命中同一条目')
   assert.equal(a.architecture, ARCHITECTURE.SDXL)
   assert.equal(safeBasename('D:/models/checkpoints/x.safetensors'), 'x.safetensors')
@@ -228,25 +228,25 @@ test('useCache:false 时不读写缓存（回滚/调试用）', () => {
 test('用户声明架构与文件名冲突：保留冲突信息，不静默选一个', () => {
   clearDetectionCache()
   // 文件名说 anima，用户说 flux → 冲突必须被记录
-  const c = detectArchitectureWithDeclaration('anima-base-v1.0.safetensors', 'flux')
+  const c = detectArchitectureWithDeclaration('fake-anima.safetensors', 'flux')
   assert.equal(c.declaredConflict, true, '声明与文件名指向不同架构必须标冲突')
   assert.equal(c.conflict, true)
   // 声明一致时不误报冲突
-  const same = detectArchitectureWithDeclaration('anima-base-v1.0.safetensors', 'anima')
+  const same = detectArchitectureWithDeclaration('fake-anima.safetensors', 'anima')
   assert.equal(same.declaredConflict, false)
   assert.equal(same.architecture, ARCHITECTURE.ANIMA)
   // 声明非法 → 退回文件名结果，不编造声明
-  const bad = detectArchitectureWithDeclaration('anima-base-v1.0.safetensors', 'not_a_real_arch')
+  const bad = detectArchitectureWithDeclaration('fake-anima.safetensors', 'not_a_real_arch')
   assert.equal(bad.declaredConflict, false)
   assert.equal(bad.architecture, ARCHITECTURE.ANIMA)
   // 空声明
-  const none = detectArchitectureWithDeclaration('anima-base-v1.0.safetensors', '')
+  const none = detectArchitectureWithDeclaration('fake-anima.safetensors', '')
   assert.equal(none.declaredConflict, false)
 })
 
 test('用户声明架构：声明为 anima 时绝不自动绑定 qwen 编码器/VAE', () => {
   clearDetectionCache()
-  const c = detectArchitectureWithDeclaration('anima-base-v1.0.safetensors', 'anima')
+  const c = detectArchitectureWithDeclaration('fake-anima.safetensors', 'anima')
   assert.equal(c.textEncoder, undefined)
   assert.equal(c.vae, undefined)
   assert.equal(c.clipType, undefined)
@@ -257,7 +257,7 @@ test('用户声明架构：声明为 anima 时绝不自动绑定 qwen 编码器/
 test('能力标签（旧 labelModel）不参与架构判定', () => {
   // 'anima' 与 'krea' 在旧 labelModel 里被标「文生图」（用途），
   // 但架构判定完全来自 FILENAME_RULES，不是从标签反推。
-  const r = detectArchitectureForDisplay('anima-base-v1.0.safetensors')
+  const r = detectArchitectureForDisplay('fake-anima.safetensors')
   assert.equal(r.architecture, ARCHITECTURE.ANIMA)
   // 一个只含用途词、没有架构词的名字，架构必须 unknown
   const noArch = detectArchitectureForDisplay('my-custom-model.safetensors')
@@ -275,7 +275,7 @@ test('buildParityRecords 不修改输入数组', () => {
 // ── 可序列化 ───────────────────────────────────────────────────────────
 test('所有输出可无损 JSON 序列化，无 undefined/NaN/函数', () => {
   const { records, summary } = buildParityRecords(
-    ['Illustrious-XL-v2.0.safetensors', 'anima-base-v1.0.safetensors', 'x.safetensors'],
+    ['fake-illustrious-sdxl.safetensors', 'fake-anima.safetensors', 'x.safetensors'],
     labelModel,
   )
   assert.deepEqual(records, JSON.parse(JSON.stringify(records)))

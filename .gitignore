@@ -23,6 +23,10 @@ Thumbs.db
 # 插件本地持久数据（工作流知识库等，不随源码提交/打包）
 data/
 
+# Python 字节码（内嵌 lora-download skill 运行产物）
+__pycache__/
+*.pyc
+
 # 本地实验产物
 .comfy-probe/
 comfy_out/

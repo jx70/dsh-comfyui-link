@@ -790,7 +790,7 @@ test('loraAliases + matchLoraForPrompt：中文 / 日文 / 罗马音都能挑中
     {
       stem: '星野梦梦_Anima_LoRA_提示词清单',
       raw: '========================================================================\n星野梦梦（星野 ゆめ / Hoshino Yume）Anima LoRA 提示词清单\n',
-      siblings: ['yume_anima'],
+      siblings: ['fake_yume_anima'],
     },
     {
       stem: '春风晴香__提示词清单',
@@ -798,8 +798,8 @@ test('loraAliases + matchLoraForPrompt：中文 / 日文 / 罗马音都能挑中
       siblings: ['kazami_haru'],
     },
   ]
-  const loras = ['yume-anima.safetensors', 'kazami_haru.safetensors', 'luna_anima_v1.safetensors']
-  const yume = loraAliases('yume-anima.safetensors', docs)
+  const loras = ['fake-yume-anima.safetensors', 'kazami_haru.safetensors', 'luna_anima_v1.safetensors']
+  const yume = loraAliases('fake-yume-anima.safetensors', docs)
   // 文件名只给「yume」，中文/日文靠同目录文档补上
   assert.ok(yume.aliases.includes('星野梦梦'))
   assert.ok(yume.aliases.includes('星野 ゆめ'))
@@ -807,7 +807,7 @@ test('loraAliases + matchLoraForPrompt：中文 / 日文 / 罗马音都能挑中
 
   for (const prompt of ['画个星野梦梦', '星野 ゆめ を描いて', 'hoshino yume', 'YUME']) {
     const matched = matchLoraForPrompt(prompt, loras, docs)
-    assert.equal(matched.pick, 'yume-anima.safetensors', `「${prompt}」没挑中：${matched.reason}`)
+    assert.equal(matched.pick, 'fake-yume-anima.safetensors', `「${prompt}」没挑中：${matched.reason}`)
     assert.equal(matched.candidates.length, 1)
   }
   // 同理，罗马音先行的文件名也能被中文 prompt 命中
@@ -842,24 +842,24 @@ test('describeDrawConfig：把「模型 / LoRA 开关 / 文档目录」讲成模
   const feats = { draw: {}, loraDocs: { dir: 'D:\\docs', maxChars: 4000 } }
   const fixed = describeDrawConfig(
     feats,
-    { diffusion_models: ['anima-base-v1.0.safetensors'], checkpoints: ['Illustrious-XL-v2.0.safetensors'], loras: ['a'] },
-    'anima-base-v1.0.safetensors',
+    { diffusion_models: ['fake-anima.safetensors'], checkpoints: ['fake-illustrious-sdxl.safetensors'], loras: ['a'] },
+    'fake-anima.safetensors',
     true,
   ).join('\n')
-  assert.match(fixed, /生图模型：anima-base-v1\.0\.safetensors/)
+  assert.match(fixed, /生图模型：fake-anima\.safetensors/)
   assert.match(fixed, /本会话选的/)
   assert.match(fixed, /LoRA：允许挂/)
   assert.match(fixed, /字数上限 4000/)
 
   const auto = describeDrawConfig(
     { draw: {}, loraDocs: { dir: '', maxChars: 4000 } },
-    { diffusion_models: ['anima-base-v1.0.safetensors'], checkpoints: [], loras: [] },
+    { diffusion_models: ['fake-anima.safetensors'], checkpoints: [], loras: [] },
     '',
     false,
   ).join('\n')
   assert.match(auto, /生图模型：自动/)
   // 自动时也要把「会用哪个」说出来，模型才知道这次出图落在哪个文件上
-  assert.match(auto, /会用 anima-base-v1\.0\.safetensors/)
+  assert.match(auto, /会用 fake-anima\.safetensors/)
   assert.match(auto, /LoRA：已关/)
   assert.match(auto, /没配目录/)
 
@@ -872,7 +872,7 @@ test('describeDrawConfig：把「模型 / LoRA 开关 / 文档目录」讲成模
   // profile 里残留的 draw.unet / draw.lora 都不该被当成全局默认读出来
   const legacy = describeDrawConfig(
     { draw: { unet: 'leftover.safetensors', lora: false }, loraDocs: { dir: '', maxChars: 4000 } },
-    { diffusion_models: ['anima-base-v1.0.safetensors'] },
+    { diffusion_models: ['fake-anima.safetensors'] },
   ).join('\n')
   assert.match(legacy, /生图模型：自动/)
   assert.match(legacy, /LoRA：允许挂/, '残留的 draw.lora:false 不该被读成「已关」')

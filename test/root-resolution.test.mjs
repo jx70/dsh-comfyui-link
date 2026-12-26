@@ -206,7 +206,7 @@ test('comfy_learn：从上一版 <DSH_HOME> 默认根自动迁移到插件目录
 })
 
 test('deriveRootsFromFolderPaths：多键同父目录才反推输出根，安装根需 models 佐证', () => {
-  const comfyRoot = join('D:\\Comfy', 'ComfyUI-aki-v3.2', 'ComfyUI')
+  const comfyRoot = join('D:\\ComfyUI', 'ComfyUI')
   const outputRoot = join(comfyRoot, 'output')
   const body = {
     checkpoints: [join(comfyRoot, 'models', 'checkpoints'), join(outputRoot, 'checkpoints')],

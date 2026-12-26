@@ -43,14 +43,14 @@ async function withStore(t, options = {}) {
 
 test('会话偏好：写入后能读回，换一个实例（模拟重启）也读得到', async (t) => {
   const { filePath, store } = await withStore(t)
-  const saved = await store.set('sess-A', 'anima-base-v1.0.safetensors')
-  assert.deepEqual(saved, { ok: true, unet: 'anima-base-v1.0.safetensors', lora: true })
-  assert.deepEqual(await store.get('sess-A'), { ok: true, unet: 'anima-base-v1.0.safetensors', lora: true })
+  const saved = await store.set('sess-A', 'fake-anima.safetensors')
+  assert.deepEqual(saved, { ok: true, unet: 'fake-anima.safetensors', lora: true })
+  assert.deepEqual(await store.get('sess-A'), { ok: true, unet: 'fake-anima.safetensors', lora: true })
   // 另一个会话没记录过 —— 默认态
   assert.deepEqual(await store.get('sess-B'), DEFAULT_SCOPE)
 
   const reopened = createDrawScopeStore({ filePath })
-  assert.deepEqual(await reopened.get('sess-A'), { ok: true, unet: 'anima-base-v1.0.safetensors', lora: true })
+  assert.deepEqual(await reopened.get('sess-A'), { ok: true, unet: 'fake-anima.safetensors', lora: true })
 })
 
 test('传空串 = 清除本会话的模型选择，回到自动（LoRA 开关不受影响）', async (t) => {

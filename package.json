@@ -1,7 +1,7 @@
 {
   "name": "dsh-comfyui-link",
-  "version": "2.0.5",
-  "description": "DSH 的 ComfyUI 桥：16 个工具直连本机 ComfyUI，支持按任务反查本机能力 / 文生图 / 图生图 / LoRA / 算法放大 / 自带工作流 / 工作流分析器（识别关键节点、连线、可改参数、诊断与子图）/ 持久化工作流知识库（学习、检索、复用并按真实运行经验完善）/ 工作流推荐与依赖预检 / 提示词编译，并可指定审图模型看后把关、不满自动重画；自带「绘图模式」预设，生图模型与 LoRA 开关都按会话独立（在输入框左侧自己选，没有全局默认、新会话 LoRA 默认开）；LoRA 提示词文档可指定目录，挂 LoRA 时自动并入 prompt",
+  "version": "2.0.6",
+  "description": "DSH 的 ComfyUI 桥：22 个工具直连本机 ComfyUI（含内嵌 lora-download skill 的 6 个 LoRA 工具），支持按任务反查本机能力 / 文生图 / 图生图 / LoRA / 算法放大 / 自带工作流 / 工作流分析器（识别关键节点、连线、可改参数、诊断与子图）/ 持久化工作流知识库（学习、检索、复用并按真实运行经验完善）/ 工作流推荐与依赖预检 / 提示词编译，并可指定审图模型看后把关、不满自动重画；会话视图「ComfyUI」页带「模型」子页签：按固定分类列本机模型，用 SHA256 到 Civitai 反查封面 / 底模 / 触发词 / 示例图，生图模型自动配 VAE 与文本编码器（没有规则时留空由用户选），点「应用这套搭配」写入 draw.vae / draw.clip / draw.clipType；自带「绘图模式」预设，生图模型与 LoRA 开关都按会话独立（在输入框左侧自己选，没有全局默认、新会话 LoRA 默认开）；LoRA 提示词文档可指定目录，挂 LoRA 时自动并入 prompt",
   "keywords": [
     "dsh",
     "dsh-plugin",
@@ -42,6 +42,7 @@
     "index.js",
     "client.js",
     "lib",
+    "skills",
     "cordis.patch.yml",
     "locale",
     "icon.svg",
@@ -50,11 +51,13 @@
     "LICENSE",
     "CHANGELOG.md",
     "docs/DESIGN.md",
-    "docs/DEVELOPMENT.md"
+    "docs/DEVELOPMENT.md",
+    "!skills/**/__pycache__",
+    "!skills/**/*.pyc"
   ],
   "icon": "./icon.svg",
   "scripts": {
-    "test": "node --test test/config.test.mjs test/registration.test.mjs test/draw-writer.test.mjs test/draw-scope-store.test.mjs test/capabilities.test.mjs test/architecture-registry.test.mjs test/dependency-matcher.test.mjs test/ph11-consolidation.test.mjs test/graph.test.mjs test/offline-k35.test.mjs test/polling-k37.test.mjs test/output.test.mjs test/picker.test.mjs test/lora-docs.test.mjs test/format-adapter.test.mjs test/inspector.test.mjs test/workspace-view.test.mjs test/workflow-knowledge-store.test.mjs test/learning.test.mjs test/root-resolution.test.mjs test/security.test.mjs test/security-layer.test.mjs test/security-regression.test.mjs test/job-manager.test.mjs test/job-manager-integration.test.mjs test/model-manager.test.mjs test/model-engine.test.mjs test/model-engine-v3.test.mjs test/runtime-inspector.test.mjs test/dependency-resolver.test.mjs test/adapter-registry.test.mjs test/compatibility-analyzer.test.mjs test/compatibility-confidence.test.mjs test/checkpoint-evidence.test.mjs test/legacy-engine-parity.test.mjs test/model-engine-pilot.test.mjs test/workflow-engine.test.mjs test/workflow-engine-severity.test.mjs test/prompt-compiler.test.mjs test/vision-evaluator.test.mjs test/comfy-review.test.mjs test/comfy-control.test.mjs test/verification-evidence.test.mjs test/evidence-invalidation.test.mjs test/compatibility-evidence-integration.test.mjs test/phase15-evidence-scope.test.mjs test/phase16-internal-evidence.test.mjs test/phase17-job-evidence.test.mjs",
+    "test": "node --test test/config.test.mjs test/registration.test.mjs test/draw-writer.test.mjs test/draw-scope-store.test.mjs test/capabilities.test.mjs test/architecture-registry.test.mjs test/dependency-matcher.test.mjs test/ph11-consolidation.test.mjs test/graph.test.mjs test/offline-k35.test.mjs test/polling-k37.test.mjs test/output.test.mjs test/picker.test.mjs test/lora-docs.test.mjs test/format-adapter.test.mjs test/inspector.test.mjs test/workspace-view.test.mjs test/workflow-knowledge-store.test.mjs test/learning.test.mjs test/root-resolution.test.mjs test/security.test.mjs test/security-layer.test.mjs test/security-regression.test.mjs test/job-manager.test.mjs test/job-manager-integration.test.mjs test/model-manager.test.mjs test/model-engine.test.mjs test/model-engine-v3.test.mjs test/runtime-inspector.test.mjs test/dependency-resolver.test.mjs test/adapter-registry.test.mjs test/compatibility-analyzer.test.mjs test/compatibility-confidence.test.mjs test/checkpoint-evidence.test.mjs test/legacy-engine-parity.test.mjs test/model-engine-pilot.test.mjs test/workflow-engine.test.mjs test/workflow-engine-severity.test.mjs test/prompt-compiler.test.mjs test/vision-evaluator.test.mjs test/comfy-review.test.mjs test/comfy-control.test.mjs test/verification-evidence.test.mjs test/evidence-invalidation.test.mjs test/compatibility-evidence-integration.test.mjs test/phase15-evidence-scope.test.mjs test/phase16-internal-evidence.test.mjs test/phase17-job-evidence.test.mjs test/model-catalog.test.mjs test/model-fit.test.mjs test/default-lora.test.mjs",
     "smoke": "node scripts/offline.mjs",
     "smoke:live": "node scripts/offline.mjs --live",
     "e2e": "node scripts/e2e.mjs",

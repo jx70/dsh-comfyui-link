@@ -272,14 +272,14 @@ test('证据传递：Analyzer 能消费内部上下文产生的证据', () => {
   const result = analyzeModelCompatibility(
     {
       architecture: 'sdxl', confidence: { level: 'medium' }, modelType: 'checkpoint',
-      filename: 'Illustrious-XL-v2.0.safetensors', model: 'checkpoint',
+      filename: 'fake-illustrious-sdxl.safetensors', model: 'checkpoint',
       evidence: [{ source: 'user', strength: 'strong', architecture: 'sdxl' }],
     },
     {
       status: 'ready',
       runtime: { connected: true, comfyuiVersion: 'v0.46.3' },
       models: {
-        checkpoints: { status: 'ok', files: ['Illustrious-XL-v2.0.safetensors'] },
+        checkpoints: { status: 'ok', files: ['fake-illustrious-sdxl.safetensors'] },
         text_encoders: { status: 'ok', files: ['clip_l.safetensors'] },
         vae: { status: 'ok', files: ['sdxl_vae.safetensors'] },
         diffusion_models: { status: 'ok', files: [] },
@@ -304,8 +304,8 @@ test('证据传递：report_only 证据不提升 Analyzer', () => {
     evidenceCurrent: currentOk(),
   })
   const result = analyzeModelCompatibility(
-    { name: 'Illustrious-XL-v2.0.safetensors', architecture: 'sdxl', confidence: { level: 'medium' } },
-    { status: 'ready', connected: true, models: { checkpoints: { status: 'ok', files: ['Illustrious-XL-v2.0.safetensors'] } } },
+    { name: 'fake-illustrious-sdxl.safetensors', architecture: 'sdxl', confidence: { level: 'medium' } },
+    { status: 'ready', connected: true, models: { checkpoints: { status: 'ok', files: ['fake-illustrious-sdxl.safetensors'] } } },
     contextToAnalyzerOptions(ctx),
   )
   assert.notEqual(result.validationLevel, VALIDATION_LEVEL.GENERATION_VERIFIED)

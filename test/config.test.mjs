@@ -185,8 +185,9 @@ test('exports 里每条路径都指向真实文件（通配符按示例展开）
 
 test('files 里每一项都真的存在（npm pack 不会漏东西）', () => {
   for (const entry of pkg.files) {
-    // 以 ! 开头的是排除规则（例如 !docs/xxx.png），要校验的是它指的那个文件
+    // 以 ! 开头的是排除规则：字面路径要校验存在，glob 排除（如 !skills/**/*.pyc）按模式跳过
     const target = entry.startsWith('!') ? entry.slice(1) : entry
+    if (target.includes('*')) continue
     assert.doesNotThrow(() => statSync(join(ROOT, target)), `files 里的 ${entry} 不存在`)
   }
   // 关键运行文件必须在发布清单里
@@ -471,7 +472,7 @@ test('README 与 locale 里没有本机硬件实况（显卡/显存/具体模型
     }
     assert.doesNotMatch(text, /RTX\s*\d{4}/i, `${file} 里还有显卡型号`)
     assert.doesNotMatch(text, /\d+\s*GiB\s*显存/, `${file} 里还有显存实况`)
-    assert.doesNotMatch(text, /anima-base-v1\.0/, `${file} 里还有作者机器上的模型文件名`)
+    assert.doesNotMatch(text, /fake-anima-v1\.0/, `${file} 里还有作者机器上的模型文件名`)
   }
 })
 

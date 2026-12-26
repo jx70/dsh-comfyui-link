@@ -157,7 +157,7 @@ test('safetensors：符号链接被拒绝（路径边界）', async () => {
 })
 
 test('safetensors 读取失败时不影响 detectModel 的文件名识别', async () => {
-  const d = detectModel('anima-base-v1.0.safetensors', {
+  const d = detectModel('fake-anima.safetensors', {
     safetensors: { ok: false, error: '文件不存在', warnings: [] },
   })
   assert.equal(d.architecture, ARCHITECTURE.ANIMA)
@@ -171,7 +171,7 @@ test('tensor 识别：anima / krea / sdxl 特征来自本机实测结构', () =>
       .map((name) => ({ name, dtype: 'F32', shape: [1], data_offsets: [0, 1] })),
   })
   assert.equal(anima.architecture, ARCHITECTURE.ANIMA)
-  assert.ok(anima.basis.includes('anima-base 实测'))
+  assert.ok(anima.basis.includes('fake-anima 实测'))
 
   const krea = inspectTensors({
     metadata: { _quantization_metadata: '{"layers":{}}' },
@@ -203,13 +203,13 @@ test('tensor 识别：不认识的结构保持 unknown，不编造规则', () =>
 
 // ── 多来源融合 ──────────────────────────────────────────────────────────
 test('融合：文件名 + metadata 一致 → 提高可信度；冲突 → 保留冲突', () => {
-  const agree = detectModel('anima-base-v1.0.safetensors', {
+  const agree = detectModel('fake-anima.safetensors', {
     safetensors: { ok: true, metadata: { architecture: 'anima' }, tensors: [], warnings: [] },
   })
   assert.equal(agree.architecture, ARCHITECTURE.ANIMA)
   assert.ok(agree.evidence.some((e) => e.source === EVIDENCE_SOURCE.METADATA && e.architecture === ARCHITECTURE.ANIMA))
 
-  const conflict = detectModel('anima-base-v1.0.safetensors', {
+  const conflict = detectModel('fake-anima.safetensors', {
     safetensors: { ok: true, metadata: { architecture: 'flux' }, tensors: [], warnings: [] },
   })
   assert.equal(conflict.architecture, ARCHITECTURE.UNKNOWN, '辅助证据冲突应保留 unknown')
@@ -217,7 +217,7 @@ test('融合：文件名 + metadata 一致 → 提高可信度；冲突 → 保�
 })
 
 test('融合：用户指定 + 文件名冲突 → 不被静默覆盖，保留冲突并降级', () => {
-  const d = detectModel('anima-base-v1.0.safetensors', { userArchitecture: 'flux' })
+  const d = detectModel('fake-anima.safetensors', { userArchitecture: 'flux' })
   assert.equal(d.architecture, ARCHITECTURE.FLUX, '用户强证据不被文件名覆盖')
   assert.equal(d.confidence.level, CONFIDENCE_LEVEL.MEDIUM)
   assert.ok(d.compatibility.warnings.some((w) => /架构证据冲突/.test(w)))
@@ -247,7 +247,7 @@ test('融合：ComfyUI 节点存在不确认架构；API 不可用不解释为�
   assert.equal(withNode.architecture, ARCHITECTURE.UNKNOWN, '有 AnimaLLLiteApply 节点也不能判成 anima')
   assert.ok(withNode.evidence.some((e) => e.source === EVIDENCE_SOURCE.COMFYUI && e.architecture === null))
 
-  const apiFail = detectModel('anima-base.safetensors', {
+  const apiFail = detectModel('fake-anima.safetensors', {
     comfyuiRuntime: { available: false, error: '连接超时' },
   })
   assert.equal(apiFail.architecture, ARCHITECTURE.ANIMA, 'API 失败不影响文件名识别')
@@ -255,7 +255,7 @@ test('融合：ComfyUI 节点存在不确认架构；API 不可用不解释为�
 })
 
 test('融合：anima 不自动绑定 qwen_image / VAE / 节点；能力不反推架构', () => {
-  const d = detectModel('anima-base-v1.0.safetensors', {
+  const d = detectModel('fake-anima.safetensors', {
     capabilityLabels: ['文生图', 'txt2img'],
     comfyuiRuntime: { nodes: ['AnimaLLLiteApply'], available: true },
     availableNodes: ['AnimaLLLiteApply'],
@@ -280,7 +280,7 @@ test('融合：所有来源不可用 → unknown；证据完整保留；JSON 无
   assert.equal(d.architecture, ARCHITECTURE.UNKNOWN)
   assert.equal(d.confidence.level, CONFIDENCE_LEVEL.LOW)
   assert.ok(d.evidence.length > 0)
-  const r = detectModelResult('anima-base-v1.0.safetensors', {
+  const r = detectModelResult('fake-anima.safetensors', {
     safetensors: { ok: true, metadata: { architecture: 'anima' }, tensors: [], warnings: [] },
   })
   for (const key of ['architecture', 'confidence', 'evidence', 'capabilities', 'warnings']) {

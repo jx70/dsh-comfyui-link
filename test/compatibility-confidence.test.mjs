@@ -112,7 +112,7 @@ test('Analyzer 输出包含 validationLevel 等新字段，且 ready ≠ generat
     }, evidence: [], warnings: [], errors: [],
   }
   const r = analyzeModelCompatibility(
-    { filename: 'Illustrious-XL-v2.0.safetensors', modelType: 'checkpoint' }, snap,
+    { filename: 'fake-illustrious-sdxl.safetensors', modelType: 'checkpoint' }, snap,
     { modelEnvironment: { userArchitecture: 'sdxl' } },
   )
   assert.equal(typeof r.validationLevel, 'string')

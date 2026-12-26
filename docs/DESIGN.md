@@ -434,12 +434,12 @@ composeLoraPrompt(prompt, section.text) + composeNegative(negative, section.nega
 起因是一次真实的失败：用户在绘图模式里说「画个星野梦梦的图」，agent（`deepseek-v4.1-flash`）连着跑了两次 `comfy_run`，**都没传 `lora`**，于是两次都既没挂 LoRA、也没读提示词文档，而结果文本里一个字都没提。翻它的思考记录能看到原因：
 
 ```
-There's a LoRA "yume-anima.safetensors" — could be relevant for 星野梦梦.
+There's a LoRA "fake-yume-anima.safetensors" — could be relevant for 星野梦梦.
 But the LoRA toggle must be on in the input box controls.
 Per instructions: "LoRA 没开就不要给 comfy_run 传 lora". … I can't enable the toggle myself.
 ```
 
-三条事实叠在一起：① 它**看不到** `draw.lora` 是开还是关；② 系统提示和 `preset-draw` 人格都写着「LoRA 没开就别传」；③ `comfy_run` 里查文档的整块逻辑被 `if (args.lora)` 短路。于是「谨慎」直接变成「什么都不做」，而且静默。同一次会话里它还在思考中比较 `Illustrious / 光辉` 类 checkpoint —— 因为它同样看不到控件里选的是 `anima-base-v1.0`，只能靠世界知识猜，而系统提示里恰好点名了这两个例子。
+三条事实叠在一起：① 它**看不到** `draw.lora` 是开还是关；② 系统提示和 `preset-draw` 人格都写着「LoRA 没开就别传」；③ `comfy_run` 里查文档的整块逻辑被 `if (args.lora)` 短路。于是「谨慎」直接变成「什么都不做」，而且静默。同一次会话里它还在思考中比较 `Illustrious / 光辉` 类 checkpoint —— 因为它同样看不到控件里选的是 `fake-anima`，只能靠世界知识猜，而系统提示里恰好点名了这两个例子。
 
 修法分两半：
 

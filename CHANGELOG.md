@@ -3,6 +3,39 @@
 All notable changes to this project are documented here.
 格式按 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号按 [SemVer](https://semver.org/lang/zh-CN/)。
 
+## [2.0.6] - 2026-12-26
+
+### 新增（模型页 + 内嵌 lora-download skill）
+
+- **模型页**：会话视图「ComfyUI」页新增第 4 个子页签「模型」（工作流 / 图片 / 队列 / 模型）。左侧固定 14 个分类（带数量），中间卡片网格（Civitai 封面、底模标签、名称、大小、格式），右侧详情抽屉；顶部有搜索、排序（名称 / 大小 / 底模）与底模筛选，NSFW 原图不模糊。
+- **数据来源**：本机 ComfyUI 的 `/internal/folder_paths` → 固定 14 类目录递归扫描；每个文件完整 SHA256（`lib/model-catalog.mjs`），走 Civitai `model-versions/by-hash` 反查，哈希与结果按「路径+大小+mtime / 哈希」缓存在 `<DSH_HOME>/comfyui-link/model-catalog.json`；打开页面自动后台补齐（小文件优先），手动刷新重扫并重查「未收录」；ComfyUI 离线时沿用上次扫描缓存。
+- **详情**：生图模型显示搭配区 —— Civitai baseModel → 架构 → 现有搭配规则（`DEPLOYMENT_PROFILES`）→ 匹配本机 `vae` / `text_encoders` 实际文件；知道就自动配上，不知道（Anima、Krea 2 等）留空由用户从本机文件下拉里选（按模型记住）；整合包显示「自带 CLIP / VAE」；点「应用这套搭配」把 `draw.vae` / `draw.clip` / `draw.clipType` 写进配置（设置页不显示这三项）。LoRA 显示 Civitai baseModel 原文与触发词（trainedWords，回退 safetensors 头元数据）。
+- **设置页**：新增可选 Civitai 代理栏（`civitai.proxy`，留空直连；`http://` 代理走 CONNECT 隧道）。
+- **内嵌 lora-download skill**：`skills/lora-download/` 原样带进插件包（SKILL.md、references、6 个 Python 脚本；示例路径改成占位符），新增 6 个插件工具 `comfy_lora_scan` / `comfy_lora_lookup` / `comfy_lora_classify` / `comfy_lora_inventory` / `comfy_lora_download` / `comfy_lora_archive`，运行时 spawn 本机 python（python / py / python3）；产物默认落 `<DSH_HOME>/comfyui-link/lora-tools/`。
+- **测试**：新增 `test/model-catalog.test.mjs`（10 例：目录扫描、SHA256、baseModel→架构、搭配建议、记录压缩、状态存储、快照 / 补齐 / 搭配 / 刷新路由、内嵌 skill 文件）；`registration` / `offline-k35` 的工具数与子进程调用点断言同步更新。
+
+### 修复（模型页窄容器版式）
+
+- **版式改按模型页自己的可用宽度切换**：原先用视口宽度（`@media (max-width:1100px)`）判断，右侧栏打开时视口仍宽、模型页却只剩几百像素，三栏被压成 `188px + 0px + 372px`，卡片溢出并盖住详情抽屉，「应用这套搭配」点不到。现在 `[data-mc]` 设 `container-type:inline-size`，用 `@container` 分档：>920px 三栏；≤920px 分类 + 网格两栏、详情整行在下；≤560px 单栏、分类变横向标签行。不支持容器查询的浏览器保留原视口媒体查询兜底。
+- **详情里的 LoRA 复制按钮文案**：由「复制 `<lora:名:1.0>`」改为「复制 LoRA 名称」（英文 Copy LoRA name），不再拿 `<lora:…>` 语法当按钮文字；点击后复制的内容不变（`<lora:文件名:1.0>`）。
+
+### 新增（LoRA 与生图模型「适配」校验）
+
+- **三档判定**：`lib/model-fit.mjs` 统一给出「适配 / 不适配 / 无法判定」；Civitai `baseModel` 原文优先、架构族兜底、现有文件名不兼容规则兜底；原文不等且至少一方归不出架构时判「无法判定」，不误杀。
+- **三段式取数**：`<DSH_HOME>/comfyui-link/model-catalog.json` 缓存 → safetensors 头训练元数据（毫秒级）→ 按需完整 SHA256 + Civitai by-hash 反查并回写缓存，总预算 20 秒；失败/超时/未收录降级为「无法判定」并放行提醒。
+- **执行链硬拦**：`comfy_run` 全模式与 `comfy_review` 在提交前核对工作流里的 LoRA 与生图模型，明确不适配直接报错；`lora:"auto"` 先按适配过滤候选，剔完不剩就不挂 LoRA 照常出图并说明。
+- **工作流页 LoRA 下拉**：按当前工作流加载器（读不到退回本会话模型）过滤，只列适配的 LoRA；新增 `POST /api/comfyui/workspace/lora-fit` 路由。`comfy_workflow_validate` 切到同一套判定（不适配 error、无法判定 warn）。
+- **文档**：`GLOSSARY.md` 扩展「底模」并新增「适配」；`docs/adr/0001-lora-fit-gate.md` 记录取舍；`test/model-fit.test.mjs` 新增 18 例。
+- **收窄架构族映射**：`architectureFromBaseModel` 与 `HEADER_FAMILY_RULES` 补上 `Qwen 2 / Qwen Image → qwen_image`、`MOSS Image → moss_image`（`Qwen` 与 `Other` 仍不映射），Anima LoRA 配 Qwen 2、MOSS Image LoRA 配 Qwen 2 现判「不适配」并硬拦；归不出架构的仍按「无法判定」放行。`GLOSSARY.md` 同步修正「架构」定义并补「无法判定」，ADR 0001 补记收窄说明。
+
+### 新增（默认 LoRA）
+
+- **模型页详情勾选「默认挂载」**：只列有 Civitai 底模的 LoRA 可勾；勾选存 `<DSH_HOME>/comfyui-link/model-catalog.json` 的 `defaultLoras`（按勾选时间戳兼作串联顺序），列表卡片显示「默认 N」角标；新增 `POST /api/comfyui/model-catalog/default-lora` 路由。
+- **按底模自动挂载**：用 Civitai `baseModel` 原文相等的生图模型生图时自动挂上全部勾选的 LoRA（按勾选时间串联）；显式 `lora` / `lora:"auto"` 优先让位，会话 LoRA 开关关闭或适配判定为不适配时不挂并说明；`comfy_run` 全模式与 `comfy_review` 重画生效。
+- **全模式注入**：template / img2img 串联完整 `LoraLoader`（MODEL + CLIP）；graph / edit 在采样器 MODEL 链路串 `LoraLoaderModelOnly`（不动 CLIP 连线，CLIP 权重在这两个模式不生效；注入点不唯一时跳过并说明）。
+- **文档驱动强度**：`lib/default-lora.mjs` 从提示词文档的「推荐权重 / 推荐强度 / 默认…」行解析强度（括号「默认 X」优先、区间取中值、读不到回退 0.8），所有 LoRA 统一生效，显式 `lora_strength` 仍可覆盖。
+- **文档**：`GLOSSARY.md` 新增「默认 LoRA」；新增 `docs/adr/0002-default-lora.md` 记录取舍。
+
 ## [2.0.5] - 2026-12-26
 
 ### 修复（工作流知识库与输出根解析）
@@ -167,7 +200,7 @@ All notable changes to this project are documented here.
 
 ### 已知限制
 
-- **template 模式严格兼容要求**：template 文生图在绘图控件固定了文件名无法推断系列（如 `anima-base-v1.0`）且未指定 `clipType` 的模型时会拒绝出图。请改选文件名带 `sdxl/flux/sd3/sd15/hunyuan/cascade` 关键词的模型或「自动」，或显式指定 `clipType`，或改用 `mode="graph"` 提交整合包工作流。
+- **template 模式严格兼容要求**：template 文生图在绘图控件固定了文件名无法推断系列（如 `fake-anima`）且未指定 `clipType` 的模型时会拒绝出图。请改选文件名带 `sdxl/flux/sd3/sd15/hunyuan/cascade` 关键词的模型或「自动」，或显式指定 `clipType`，或改用 `mode="graph"` 提交整合包工作流。
 - **Job Manager 并发限制未默认启用**：`maxConcurrent`（默认 2）只在显式传 `enforceLimit` 时生效，主流程提交未默认拦截排队任务，最终以 ComfyUI 自身队列为准。
 - **跨会话任务恢复尚未接入**：任务状态在进程内登记/同步，DSH 重启后不自动从持久化索引恢复（`restore()` 已实现但未接启动流程）。
 - **真实 ComfyUI 执行期 `failed` 状态尚未完成验证**：当前 ComfyUI 版本在提交阶段即以 node_errors 拒绝可构造的错误，未能在真实执行期观察到 `failed` 终态；行为层测试已覆盖该路径。
@@ -365,13 +398,13 @@ All notable changes to this project are documented here.
 ### 新增（`lora: "auto"`：按角色名自动挂 LoRA）
 
 - **`comfy_run` / `comfy_review` 的 `lora` 支持 `"auto"`**：按 `prompt`（`comfy_review` 用 `requirement`）里出现的角色名去对 LoRA 名单，唯一命中才挂，挂上之后照常读那篇文档、把 tag 段并进 `prompt`、负面段并进 `negative`。
-- **别名覆盖中文 / 日文 / 罗马音**：`星野梦梦（星野 ゆめ / Hoshino Yume）` 这样一行标题会同时产出 `星野梦梦` / `星野 ゆめ` / `星野` / `ゆめ` / `Hoshino Yume` / `Hoshino` / `Yume` 七个别名；文件名（`yume-anima` → `yume`）、同目录文档的标题、标题括号里的其他写法都算来源。实测 `画个星野梦梦`、`星野 ゆめ を描いて`、`hoshino yume` 三种写法都指向 `yume-anima.safetensors`。繁简不用转 —— 文档标题里两种写法通常并排出现。
+- **别名覆盖中文 / 日文 / 罗马音**：`星野梦梦（星野 ゆめ / Hoshino Yume）` 这样一行标题会同时产出 `星野梦梦` / `星野 ゆめ` / `星野` / `ゆめ` / `Hoshino Yume` / `Hoshino` / `Yume` 七个别名；文件名（`yume-anima` → `yume`）、同目录文档的标题、标题括号里的其他写法都算来源。实测 `画个星野梦梦`、`星野 ゆめ を描いて`、`hoshino yume` 三种写法都指向 `fake-yume-anima.safetensors`。繁简不用转 —— 文档标题里两种写法通常并排出现。
 - **认不出就不挂，认出多个也不挂**：一个都没认出 → 照常出图，结果里写「没认出能对上 loras 名单的角色名（看了 N 个 lora）」并指路 `comfy_models`；认出 ≥2 个 → 列候选（各自命中哪个别名）让你自己挑。**猜错比不挂更糟**，所以不替你选。
 - **`comfy_models` 开头报「当前绘图配置」**：用的是哪个生图模型（固定 / 自动 + 实际取哪个）、LoRA 允不允许挂、提示词目录配了没有、字数预算多少。loras 每行还会附上从同目录文档认出来的角色别名。
 
 ### 修复（模型为什么会「瞎猜」）
 
-- **系统提示与人格里不再点名某个 checkpoint**：原来那句「`checkpoints`（像 Illustrious / 光辉 这类 SDXL 检查点）」会被模型当成推荐项 —— 实测用户明明选了 `anima-base-v1.0`，模型在思考里却在比较「Illustrious 类对 danbooru tag 认知更好」。现在改成「你**看不到**那边选了什么，想知道就调 `comfy_models`，别凭世界知识猜」。
+- **系统提示与人格里不再点名某个 checkpoint**：原来那句「`checkpoints`（像 Illustrious / 光辉 这类 SDXL 检查点）」会被模型当成推荐项 —— 实测用户明明选了 `fake-anima`，模型在思考里却在比较「Illustrious 类对 danbooru tag 认知更好」。现在改成「你**看不到**那边选了什么，想知道就调 `comfy_models`，别凭世界知识猜」。
 - **`preset-draw` 人格里那句「LoRA 没开就不要给 `comfy_run` 传 lora，也不要承诺能挂 LoRA」删掉了**：这是绘图模式 agent 不敢传 `lora` 的直接来源 —— 它看不到开关状态，于是一律不传，结果既不挂 LoRA 也不读文档（`comfy_run` 查文档整块被 `if (args.lora)` 短路），而结果文本里连一句提示都没有。现在改成「画具体角色就传 `lora:"auto"`」。
 - **没传 `lora` 时结果里补一行交代**：`提示词文档：这次没传 lora，没读文档。画具体角色就传 lora:"auto"…`。之前这种情况静默 —— 用户看到图不对，完全不知道插件根本没读文档。
 - **`lora: "auto"` 认不出时不会把字符串 `"auto"` 当文件名用**：清成 `undefined`，否则既会去查一篇「叫 auto 的 LoRA」的文档，又会在工作流里插一个 `lora_name="auto"` 的 `LoraLoader` 节点（这条被测试抓到）。

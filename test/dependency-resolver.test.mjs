@@ -23,10 +23,10 @@ function snapshot(overrides = {}) {
       definitions: {},
     },
     models: {
-      diffusionModels: { status: 'ok', files: ['anima-base-v1.0.safetensors'], error: null, duplicates: [] },
+      diffusionModels: { status: 'ok', files: ['fake-anima.safetensors'], error: null, duplicates: [] },
       checkpoints: { status: 'ok', files: ['ckpt.safetensors'], error: null, duplicates: [] },
-      textEncoders: { status: 'ok', files: ['qwen3vl_8b.safetensors', 't5xxl.safetensors'], error: null, duplicates: [] },
-      vaes: { status: 'ok', files: ['qwen_image_vae.safetensors'], error: null, duplicates: [] },
+      textEncoders: { status: 'ok', files: ['fake_qwen3vl_te.safetensors', 't5xxl.safetensors'], error: null, duplicates: [] },
+      vaes: { status: 'ok', files: ['fake_qwen_image_vae_alt.safetensors'], error: null, duplicates: [] },
       loras: { status: 'ok', files: ['anima-turbo.safetensors'], error: null, duplicates: [] },
       ...(overrides.models ?? {}),
     },
@@ -41,7 +41,7 @@ function vae(r) { return r.dependencies.find((d) => d.role === 'vae') }
 
 // ── 基础解析 ────────────────────────────────────────────────────────────
 test('基础：正常 ModelDescriptor + 可用快照 → 稳定结构、两依赖、无崩溃', () => {
-  const m = createModelDescriptor({ filename: 'anima-base-v1.0.safetensors', architecture: 'anima' })
+  const m = createModelDescriptor({ filename: 'fake-anima.safetensors', architecture: 'anima' })
   const r = resolveModelDependencies(m, snapshot())
   assert.equal(r.status, RS.UNKNOWN) // 架构有但无可靠自动规则，保守 unknown
   assert.equal(r.model.architecture, 'anima')
@@ -126,7 +126,7 @@ test('Text Encoder：候选架构不明不推断；用户指定保留且检查�
 
 // ── VAE ─────────────────────────────────────────────────────────────────
 test('VAE：声明精确匹配 → satisfied；声明不匹配唯一候选 → needs_confirmation；多候选 → ambiguous', () => {
-  const exact = createModelDescriptor({ filename: 'x.safetensors', requirements: { vae: 'qwen_image_vae.safetensors' } })
+  const exact = createModelDescriptor({ filename: 'x.safetensors', requirements: { vae: 'fake_qwen_image_vae_alt.safetensors' } })
   assert.equal(vae(resolveModelDependencies(exact, snapshot())).status, DS.SATISFIED)
 
   const m = createModelDescriptor({ filename: 'x.safetensors', requirements: { vae: 'my_special_vae.safetensors' } })
@@ -181,38 +181,38 @@ test('扩展依赖：ControlNet / CLIP Vision 候选查询接口', () => {
 
 // ── anima 专项边界（六项） ──────────────────────────────────────────────
 test('anima 边界1：架构识别链不自动绑定 qwen_image（ModelDetector 行为不变）', () => {
-  const d = detectModel('anima-base-v1.0.safetensors', {
-    comfyuiRuntime: { nodes: ['AnimaLLLiteApply'], models: ['qwen3vl_8b.safetensors'], available: true },
+  const d = detectModel('fake-anima.safetensors', {
+    comfyuiRuntime: { nodes: ['AnimaLLLiteApply'], models: ['fake_qwen3vl_te.safetensors'], available: true },
   })
   assert.equal(d.architecture, ARCHITECTURE.ANIMA)
   assert.equal(d.dependencies.textEncoder, null)
 })
 
 test('anima 边界2：qwen_image 编码器存在不自动判定 anima 的 TE 依赖已满足', () => {
-  const snap = snapshot({ models: { textEncoders: { status: 'ok', files: ['qwen3vl_8b.safetensors'], error: null } } })
-  const m = createModelDescriptor({ filename: 'anima-base-v1.0.safetensors', architecture: 'anima' })
+  const snap = snapshot({ models: { textEncoders: { status: 'ok', files: ['fake_qwen3vl_te.safetensors'], error: null } } })
+  const m = createModelDescriptor({ filename: 'fake-anima.safetensors', architecture: 'anima' })
   const r = resolveModelDependencies(m, snap)
   assert.equal(te(r).status, DS.UNKNOWN)
   assert.notEqual(te(r).status, DS.SATISFIED)
 })
 
 test('anima 边界3：qwen_image VAE 存在不自动判定 VAE 依赖已满足', () => {
-  const snap = snapshot({ models: { vaes: { status: 'ok', files: ['qwen_image_vae.safetensors'], error: null } } })
-  const m = createModelDescriptor({ filename: 'anima-base-v1.0.safetensors', architecture: 'anima' })
+  const snap = snapshot({ models: { vaes: { status: 'ok', files: ['fake_qwen_image_vae_alt.safetensors'], error: null } } })
+  const m = createModelDescriptor({ filename: 'fake-anima.safetensors', architecture: 'anima' })
   const r = resolveModelDependencies(m, snap)
   assert.equal(vae(r).status, DS.UNKNOWN)
 })
 
 test('anima 边界4：AnimaLLLiteApply 节点存在不自动添加该依赖', () => {
   const snap = snapshot({ top: { nodes: { available: ['AnimaLLLiteApply'], definitions: { AnimaLLLiteApply: {} } } } })
-  const m = createModelDescriptor({ filename: 'anima-base-v1.0.safetensors', architecture: 'anima' })
+  const m = createModelDescriptor({ filename: 'fake-anima.safetensors', architecture: 'anima' })
   const r = resolveModelDependencies(m, snap)
   assert.equal(r.dependencies.some((d) => /anima|lllite/i.test(d.id) || /anima|lllite/i.test(d.role)), false)
   assert.equal(r.status, RS.UNKNOWN)
 })
 
 test('anima 边界5：用户明确指定依赖时保留并检查冲突', () => {
-  const m = createModelDescriptor({ filename: 'anima-base-v1.0.safetensors', architecture: 'anima' })
+  const m = createModelDescriptor({ filename: 'fake-anima.safetensors', architecture: 'anima' })
   const r = resolveModelDependencies(m, snapshot(), { userDependencies: { text_encoder: 'user-chosen.safetensors' } })
   assert.equal(te(r).selected, 'user-chosen.safetensors')
   assert.equal(te(r).status, DS.NEEDS_CONFIRMATION)
@@ -220,7 +220,7 @@ test('anima 边界5：用户明确指定依赖时保留并检查冲突', () => {
 })
 
 test('anima 边界6：没有可靠规则时返回 unknown 或 needs_confirmation，不编造', () => {
-  const m = createModelDescriptor({ filename: 'anima-base-v1.0.safetensors', architecture: 'anima' })
+  const m = createModelDescriptor({ filename: 'fake-anima.safetensors', architecture: 'anima' })
   const r = resolveModelDependencies(m, snapshot())
   assert.ok([RS.UNKNOWN, RS.NEEDS_CONFIRMATION].includes(r.status))
   assert.ok(r.resolutionMetadata.note.includes('未启用架构自动依赖规则'))

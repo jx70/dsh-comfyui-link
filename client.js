@@ -222,6 +222,82 @@ window.__ModuleLoader__.load({
         wsLoraModelStrength: '模型强度',
         wsLoraClipStrength: '文本强度',
         wsLoraPick: '选择 LoRA 文件',
+        wsLoraFitNone: '没有适配当前生图模型的 LoRA',
+        wsLoraFitLoading: '正在核对 LoRA 与本生图模型的适配…',
+        // ── 模型页（会话视图「ComfyUI」页的第 4 个子页签）──
+        wsModels: '模型',
+        mcCatCheckpoints: 'Checkpoints',
+        mcCatLoras: 'LoRA',
+        mcCatVae: 'VAE',
+        mcCatEmbeddings: 'Embeddings',
+        mcCatControlnet: 'ControlNet',
+        mcCatTextEncoders: '文本编码器',
+        mcCatClipVision: 'CLIP Vision',
+        mcCatUpscaleModels: 'Upscale Models',
+        mcCatDiffusionModels: '扩散模型',
+        mcCatIpadapter: 'IP-Adapter',
+        mcCatStyleModels: '风格模型',
+        mcCatLatentUpscaleModels: '潜空间放大模型',
+        mcCatAudioEncoders: '音频编码器',
+        mcCatDiffusers: 'Diffusers',
+        mcSearchPlaceholder: '搜索模型…',
+        mcSortName: '名称',
+        mcSortSize: '大小',
+        mcSortBase: '底模',
+        mcFilterAllBase: '全部底模',
+        mcFilterUnknownBase: '未知底模',
+        mcNoSelection: '点一张卡片看详情',
+        mcLoading: '正在读取模型清单…',
+        mcLoadFailed: '读不到模型清单：{reason}',
+        mcOffline: 'ComfyUI 没在跑，下面是上次缓存的模型清单。',
+        mcProgress: '已算哈希 {hashed}/{total} · 已反查 {fetched}/{total}',
+        mcEmptyCategory: '这个分类里还没有模型文件',
+        mcStatusPending: '待补齐',
+        mcStatusMissing: 'Civitai 未收录',
+        mcStatusError: '反查失败，可点刷新重试',
+        mcStatusReady: '已补齐',
+        mcStatusLabel: '状态',
+        mcMetaType: '类型',
+        mcMetaBase: '底模',
+        mcMetaVersion: '版本',
+        mcMetaSize: '大小',
+        mcMetaFormat: '格式',
+        mcMetaFile: '文件',
+        mcMetaHash: 'SHA256',
+        mcTriggers: '触发词',
+        mcTriggersEmpty: 'Civitai 没有给触发词',
+        mcCopy: '复制',
+        mcCopyTriggers: '复制触发词',
+        mcCopyLora: '复制 LoRA 名称',
+        mcCopied: '已复制',
+        mcCopyFailed: '复制失败',
+        mcOpenCivitai: '打开 Civitai 页面',
+        mcSamples: '示例图',
+        mcPairing: '搭配',
+        mcPairVae: '搭配 VAE',
+        mcPairClip: '搭配文本编码器',
+        mcPairClipType: 'CLIPLoader.type',
+        mcPairPick: '未选择（从本机文件里选）',
+        mcPairAutoNote: '按 {arch} 架构规则自动匹配（建议，未验证）',
+        mcPairTokens: '规则关键词：VAE {vae} · 文本编码器 {clip}',
+        mcPairUnprofiled: '架构 {arch} 没有已知的搭配规则，留空由你从本机文件里选。',
+        mcPairUnknownArch: '认不出架构，留空由你从本机文件里选。',
+        mcPairCheckpoint: '整合包自带 CLIP / VAE，无需另配。',
+        mcPairApply: '应用这套搭配',
+        mcApplying: '应用中…',
+        mcPairApplied: '已写入 draw.vae / draw.clip / draw.clipType',
+        mcPairApplyFailed: '应用失败：{reason}',
+        mcPairSaved: '已记住这个模型的搭配',
+        mcPairSaveFailed: '搭配没保存成功：{reason}',
+        mcDefaultLora: '默认挂载',
+        mcDefaultLoraHint: '勾上后，用底模 {base} 的生图模型生图时自动挂上（按勾选顺序串联，强度从提示词文档读）',
+        mcDefaultLoraNoBase: '还没有 Civitai 底模信息，暂时不能设为默认',
+        mcDefaultBadge: '默认 {order}',
+        mcDefaultSaveFailed: '默认 LoRA 没保存成功：{reason}',
+        civitai: 'Civitai',
+        civitaiNote: '模型页到 Civitai 反查时用',
+        civitaiProxy: '代理（可选）',
+        civitaiProxyHint: '如 http://127.0.0.1:<PORT>；留空＝直连',
       },
       en: {
         nav: 'ComfyUI Bridge',
@@ -414,6 +490,82 @@ window.__ModuleLoader__.load({
         wsLoraModelStrength: 'Model strength',
         wsLoraClipStrength: 'CLIP strength',
         wsLoraPick: 'Pick a LoRA file',
+        wsLoraFitNone: 'No LoRA fits the current generation model',
+        wsLoraFitLoading: 'Checking which LoRAs fit this generation model…',
+        // ── Model page (4th sub-tab of the conversation "ComfyUI" view) ──
+        wsModels: 'Models',
+        mcCatCheckpoints: 'Checkpoints',
+        mcCatLoras: 'LoRA',
+        mcCatVae: 'VAE',
+        mcCatEmbeddings: 'Embeddings',
+        mcCatControlnet: 'ControlNet',
+        mcCatTextEncoders: 'Text encoders',
+        mcCatClipVision: 'CLIP Vision',
+        mcCatUpscaleModels: 'Upscale models',
+        mcCatDiffusionModels: 'Diffusion models',
+        mcCatIpadapter: 'IP-Adapter',
+        mcCatStyleModels: 'Style models',
+        mcCatLatentUpscaleModels: 'Latent upscale models',
+        mcCatAudioEncoders: 'Audio encoders',
+        mcCatDiffusers: 'Diffusers',
+        mcSearchPlaceholder: 'Search models…',
+        mcSortName: 'Name',
+        mcSortSize: 'Size',
+        mcSortBase: 'Base model',
+        mcFilterAllBase: 'All base models',
+        mcFilterUnknownBase: 'Unknown base',
+        mcNoSelection: 'Click a card to see details',
+        mcLoading: 'Loading the model catalog…',
+        mcLoadFailed: 'Cannot load the model catalog: {reason}',
+        mcOffline: 'ComfyUI is not running; showing the last cached catalog.',
+        mcProgress: 'Hashed {hashed}/{total} · Looked up {fetched}/{total}',
+        mcEmptyCategory: 'No model files in this category',
+        mcStatusPending: 'Pending',
+        mcStatusMissing: 'Not on Civitai',
+        mcStatusError: 'Civitai lookup failed — refresh to retry',
+        mcStatusReady: 'Ready',
+        mcStatusLabel: 'Status',
+        mcMetaType: 'Type',
+        mcMetaBase: 'Base model',
+        mcMetaVersion: 'Version',
+        mcMetaSize: 'Size',
+        mcMetaFormat: 'Format',
+        mcMetaFile: 'File',
+        mcMetaHash: 'SHA256',
+        mcTriggers: 'Trigger words',
+        mcTriggersEmpty: 'Civitai has no trigger words for it',
+        mcCopy: 'Copy',
+        mcCopyTriggers: 'Copy trigger words',
+        mcCopyLora: 'Copy LoRA name',
+        mcCopied: 'Copied',
+        mcCopyFailed: 'Copy failed',
+        mcOpenCivitai: 'Open Civitai page',
+        mcSamples: 'Examples',
+        mcPairing: 'Pairing',
+        mcPairVae: 'VAE',
+        mcPairClip: 'Text encoder',
+        mcPairClipType: 'CLIPLoader.type',
+        mcPairPick: 'Not selected (pick a local file)',
+        mcPairAutoNote: 'Auto-matched from the {arch} profile (suggestion, not verified)',
+        mcPairTokens: 'Rule tokens: VAE {vae} · text encoder {clip}',
+        mcPairUnprofiled: 'No known pairing profile for {arch}; left empty for you to pick local files.',
+        mcPairUnknownArch: 'Unknown architecture; left empty for you to pick local files.',
+        mcPairCheckpoint: 'Checkpoints bundle CLIP / VAE; nothing else to pair.',
+        mcPairApply: 'Apply this pairing',
+        mcApplying: 'Applying…',
+        mcPairApplied: 'Wrote draw.vae / draw.clip / draw.clipType',
+        mcPairApplyFailed: 'Apply failed: {reason}',
+        mcPairSaved: 'Pairing remembered for this model',
+        mcPairSaveFailed: 'Could not save the pairing: {reason}',
+        mcDefaultLora: 'Attach by default',
+        mcDefaultLoraHint: 'When checked, auto-attach when generating with a {base} base model (in check order; strength from the prompt doc)',
+        mcDefaultLoraNoBase: 'Civitai base model not available yet; cannot set as default',
+        mcDefaultBadge: 'Default {order}',
+        mcDefaultSaveFailed: 'Could not save the default LoRA: {reason}',
+        civitai: 'Civitai',
+        civitaiNote: 'Used when the model page looks models up on Civitai',
+        civitaiProxy: 'Proxy (optional)',
+        civitaiProxyHint: 'e.g. http://127.0.0.1:<PORT>; leave empty to connect directly',
       },
     }
 
@@ -673,6 +825,80 @@ window.__ModuleLoader__.load({
 [data-ws-lightbox-inner img]{display:block;flex:0 0 auto;width:auto;height:auto;max-width:100%;max-height:calc(100vh - 120px);object-fit:contain;border-radius:var(--dsw-radius-md,12px);}
 [data-ws-lightbox-bar]{display:flex;align-items:center;gap:8px;color:rgb(249,250,251);font-size:12px;}
 [data-ws-lightbox-bar span]{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+/* ── 模型页：左分类 + 中卡片网格 + 右详情抽屉 ── */
+[data-mc-toolbar]{display:flex;align-items:center;gap:8px;flex-wrap:wrap;}
+[data-mc-search]{flex:1 1 220px;max-width:340px;}
+[data-mc-toolbar] [data-comfy-select]{flex:none;width:auto;min-width:120px;}
+[data-mc-body]{display:grid;grid-template-columns:188px minmax(0,1fr) 372px;gap:14px;align-items:start;min-height:0;flex:1;}
+[data-mc-cats]{display:flex;flex-direction:column;gap:2px;padding:8px 6px;border-radius:var(--dsw-radius-xl,16px);
+  background:var(--dsw-alias-settings-card-fill,transparent);}
+[data-mc-cat]{display:flex;align-items:center;justify-content:space-between;gap:8px;width:100%;cursor:pointer;
+  padding:7px 10px;border:0;border-radius:var(--dsw-radius-sm,8px);background:transparent;text-align:left;
+  font:inherit;font-size:13px;line-height:18px;color:var(--dsw-alias-label-secondary,#9aa0a6);}
+[data-mc-cat]:hover{background:var(--dsw-alias-interactive-bg-hover,rgba(128,128,128,.14));}
+[data-mc-cat][data-on]{background:var(--dsw-alias-bg-layer-2,rgba(128,128,128,.18));color:var(--dsw-alias-label-primary,inherit);font-weight:500;}
+[data-mc-cat]:focus-visible{outline:none;box-shadow:0 0 0 2px var(--dsw-focus-ring-color,var(--comfy-accent));}
+[data-mc-count]{font-size:11px;color:var(--dsw-alias-label-tertiary,#9aa0a6);}
+[data-mc-main]{min-width:0;}
+[data-mc-grid]{display:grid;grid-template-columns:repeat(auto-fill,minmax(168px,1fr));gap:12px;}
+[data-mc-card]{display:flex;flex-direction:column;padding:0;overflow:hidden;cursor:pointer;text-align:left;
+  border:1px solid transparent;border-radius:var(--dsw-radius-md,12px);
+  background:var(--dsw-alias-bg-layer-1,rgba(128,128,128,.08));color:inherit;font:inherit;
+  transition:background .12s,border-color .12s;}
+[data-mc-card]:hover{background:var(--dsw-alias-bg-layer-2,rgba(128,128,128,.14));}
+[data-mc-card][data-on]{border-color:var(--comfy-accent,var(--dsw-alias-accent,currentColor));}
+[data-mc-card]:focus-visible{outline:none;box-shadow:0 0 0 2px var(--dsw-focus-ring-color,var(--comfy-accent));}
+[data-mc-cover]{position:relative;width:100%;aspect-ratio:3/4;overflow:hidden;background:rgba(128,128,128,.14);}
+[data-mc-cover-img]{width:100%;height:100%;object-fit:cover;display:block;}
+[data-mc-cover-ph]{width:100%;height:100%;display:flex;align-items:center;justify-content:center;
+  font-size:20px;font-weight:600;color:var(--dsw-alias-label-tertiary,#9aa0a6);}
+[data-mc-badge]{position:absolute;left:6px;top:6px;max-width:calc(100% - 12px);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
+  font-size:10px;line-height:16px;padding:1px 6px;border-radius:999px;color:var(--dsw-alias-label-primary-foreground);background:rgba(0,0,0,.62);}
+[data-mc-default-badge]{position:absolute;right:6px;top:6px;font-size:10px;line-height:16px;padding:1px 6px;border-radius:999px;
+  color:var(--dsw-alias-label-primary-foreground);background:var(--comfy-accent);}
+[data-mc-default-row]{display:flex;align-items:flex-start;gap:8px;font-size:11px;line-height:16px;color:var(--dsw-alias-label-secondary,#9aa0a6);cursor:pointer;}
+[data-mc-default-check]{margin:2px 0 0;flex:none;accent-color:var(--comfy-accent);}
+[data-mc-card-body]{display:flex;flex-direction:column;gap:2px;padding:7px 9px 8px;min-width:0;}
+[data-mc-name]{font-size:12px;font-weight:500;line-height:17px;color:var(--dsw-alias-label-primary,inherit);
+  overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+[data-mc-meta]{display:flex;gap:8px;font-size:11px;line-height:15px;color:var(--dsw-alias-label-tertiary,#9aa0a6);}
+[data-mc-detail]{display:flex;flex-direction:column;gap:10px;padding:12px 12px 14px;border-radius:var(--dsw-radius-xl,16px);
+  background:var(--dsw-alias-settings-card-fill,transparent);min-width:0;max-height:calc(100vh - 220px);overflow:auto;box-sizing:border-box;}
+[data-mc-detail-head]{display:flex;flex-direction:column;gap:4px;}
+[data-mc-detail-title]{font-size:14px;font-weight:500;line-height:20px;color:var(--dsw-alias-label-primary,inherit);word-break:break-all;}
+[data-mc-detail-acts]{display:flex;flex-wrap:wrap;gap:6px;align-items:center;}
+[data-mc-detail-acts] a[data-comfy-chip]{text-decoration:none;display:inline-flex;align-items:center;}
+[data-mc-sec]{display:flex;flex-direction:column;gap:6px;}
+[data-mc-sec-title]{font-size:12px;font-weight:500;color:var(--dsw-alias-label-secondary,#9aa0a6);}
+[data-mc-kvs]{display:flex;flex-direction:column;gap:3px;}
+[data-mc-kv]{display:flex;gap:8px;font-size:12px;line-height:17px;}
+[data-mc-k]{flex:none;width:64px;color:var(--dsw-alias-label-tertiary,#9aa0a6);}
+[data-mc-v]{flex:1;min-width:0;word-break:break-all;color:var(--dsw-alias-label-primary,inherit);}
+[data-mc-trigger]{display:flex;align-items:flex-start;gap:6px;font-size:11px;line-height:16px;
+  padding:5px 7px;border-radius:var(--dsw-radius-sm,8px);background:var(--dsw-alias-bg-layer-1,rgba(128,128,128,.08));}
+[data-mc-trigger-text]{flex:1;min-width:0;word-break:break-word;}
+[data-mc-field]{display:flex;flex-direction:column;gap:3px;}
+[data-mc-field-label]{font-size:11px;color:var(--dsw-alias-label-secondary,#9aa0a6);}
+[data-mc-samples]{display:grid;grid-template-columns:repeat(3,1fr);gap:6px;}
+[data-mc-sample]{display:block;aspect-ratio:1;overflow:hidden;border-radius:var(--dsw-radius-sm,8px);background:rgba(128,128,128,.14);}
+[data-mc-sample] img{width:100%;height:100%;object-fit:cover;display:block;}
+[data-mc-msg]{font-size:11px;line-height:16px;color:var(--dsw-alias-label-tertiary,#9aa0a6);}
+[data-mc-msg][data-bad]{color:var(--dsw-alias-state-error-primary);}
+/* 版式按「模型页自己的可用宽度」切换，而不是视口宽度：右侧栏打开时视口还宽，页面却已经窄 */
+[data-mc]{container-type:inline-size;}
+@container (max-width:920px){
+  [data-mc-body]{grid-template-columns:150px minmax(0,1fr);}
+  [data-mc-detail]{grid-column:1/-1;max-height:none;}
+}
+@container (max-width:560px){
+  [data-mc-body]{grid-template-columns:minmax(0,1fr);}
+  [data-mc-cats]{flex-direction:row;flex-wrap:wrap;gap:4px;}
+  [data-mc-cat]{width:auto;flex:0 0 auto;padding:5px 9px;}
+  [data-mc-detail]{grid-column:auto;}
+}
+@supports not (container-type:inline-size){
+  @media (max-width:1100px){[data-mc-body]{grid-template-columns:150px minmax(0,1fr);}[data-mc-detail]{grid-column:1/-1;max-height:none;}}
+}
 `
 
     /* 读 configForms 命名空间的实时快照（form 可能不存在：对应插件没加载） */
@@ -924,6 +1150,7 @@ window.__ModuleLoader__.load({
       image: '/api/comfyui/workspace/image',
       submit: '/api/comfyui/workspace/submit',
       delete: '/api/comfyui/workspace/delete',
+      loraFit: '/api/comfyui/workspace/lora-fit',
     }
     // ComfyUI 未启动 / 取不到 object_info 时的兜底枚举（和 KSampler 默认一致）
     const FALLBACK_SAMPLERS = ['euler', 'euler_ancestral', 'heun', 'dpm_2', 'dpm_2_ancestral', 'lms', 'dpmpp_2m', 'dpmpp_2m_sde', 'dpmpp_3m_sde', 'ddim', 'uni_pc']
@@ -1143,6 +1370,7 @@ window.__ModuleLoader__.load({
       ['upscale', 'enabled'],
       ['output', 'dir'],
       ['loraDocs', 'dir'],
+      ['civitai', 'proxy'],
     ]
 
     /* 数字字段清空时的回退值：宿主对越界值是硬拒绝，回退必须落在 schema 的 min/max 之内 */
@@ -1233,6 +1461,7 @@ window.__ModuleLoader__.load({
         upscale: { enabled: pick('upscale', 'enabled') === true },
         output: { dir: pick('output', 'dir') ?? '' },
         loraDocs: { dir: pick('loraDocs', 'dir') ?? '', maxChars: 10000 },
+        civitai: { proxy: pick('civitai', 'proxy') ?? '' },
       }
 
       const ops = []
@@ -1479,6 +1708,19 @@ window.__ModuleLoader__.load({
           docsPickError
             ? h('div', { 'data-comfy-note': '', 'data-bad': '' }, docsPickError)
             : null),
+
+        /* Civitai：模型页反查用（只影响出站请求，不影响本地出图） */
+        h('div', { 'data-comfy-sec': '', 'data-comfy-civitai': '' },
+          h('div', { 'data-comfy-sec-head': '' },
+            h('div', { 'data-comfy-h': '' }, t('civitai')),
+            h('div', { 'data-comfy-sub': '' }, t('civitaiNote'))),
+          h(TextRow, {
+            label: t('civitaiProxy'),
+            note: t('civitaiProxyHint'),
+            value: view.civitai.proxy,
+            disabled,
+            onChange: (v) => set('civitai', 'proxy', String(v ?? '').trim()),
+          })),
 
         /* 高级：默认折叠，ComfyUI 输出根仅作自动推导失败时的手动兜底 */
         h('details', {
@@ -2001,7 +2243,7 @@ window.__ModuleLoader__.load({
      * LoRA 列表编辑器：挂在「节点参数」面板底部。列表是受控草稿，
      * 改动与节点参数改参一起由「一并提交」落库，不再单独提交。
      */
-    function LoraEditor({ t, loras, loraList, onLoraChange }) {
+    function LoraEditor({ t, loras, loraList, onLoraChange, fitNote, fitLoading }) {
       const loraOptions = Array.isArray(loras) ? loras : []
       const setLora = (index, patch) => onLoraChange(loraList.map((it, i) => (i === index ? { ...it, ...patch } : it)))
       const addLora = () => onLoraChange([...loraList, {
@@ -2013,6 +2255,8 @@ window.__ModuleLoader__.load({
 
       return h('div', { 'data-ws-lora-editor': '' },
         h('div', { 'data-ws-h': '' }, t('wsLora')),
+        fitLoading ? h('div', { 'data-ws-muted': '' }, t('wsLoraFitLoading')) : null,
+        !fitLoading && fitNote ? h('div', { 'data-ws-muted': '' }, fitNote) : null,
         loraList.length === 0
           ? h('div', { 'data-ws-muted': '' }, t('wsLoraNone'))
           : h('div', { 'data-ws-lora-list': '' }, ...loraList.map((item, i) =>
@@ -2052,7 +2296,7 @@ window.__ModuleLoader__.load({
     }
 
     /** k124 扩展：选中任意可改参节点 → 按 schema 渲染字段 → 暂存修改；多个节点都调完后一并提交。 */
-    function NodeEditor({ record, selectedNodeId, t, stagedEdits, onStage, onClearStaged, onSubmitAll, submitting, sources, loras, loraList, onLoraChange }) {
+    function NodeEditor({ record, selectedNodeId, t, stagedEdits, onStage, onClearStaged, onSubmitAll, submitting, sources, loras, loraList, onLoraChange, fitNote, fitLoading }) {
       const graph = record?.graph
       const entries = Object.entries(graph ?? {})
       const selectedEntry = entries.find(([id]) => id === String(selectedNodeId ?? ''))
@@ -2085,7 +2329,7 @@ window.__ModuleLoader__.load({
       const editableCount = entries.filter(([, n]) => editableFieldsOf(n).length > 0).length
       // LoRA 编辑器固定挂在「节点参数」面板底部（无论是否选中节点都在），
       // 这样加 LoRA 与改节点参数同屏，不用另外一列。
-      const loraBlock = h(LoraEditor, { t, loras, loraList, onLoraChange })
+      const loraBlock = h(LoraEditor, { t, loras, loraList, onLoraChange, fitNote, fitLoading })
       const submitBar = h('div', { 'data-ws-actions': '' },
         totalDirty
           ? h('button', {
@@ -2421,11 +2665,537 @@ window.__ModuleLoader__.load({
         doneSection(doneRows))
     }
 
+    // ── 模型页（会话视图「ComfyUI」页的第 4 个子页签）────────────────────────
+
+    /** 模型页的数据路由 */
+    const CATALOG_API = {
+      snapshot: '/api/comfyui/model-catalog',
+      refresh: '/api/comfyui/model-catalog/refresh',
+      pairing: '/api/comfyui/model-catalog/pairing',
+      defaultLora: '/api/comfyui/model-catalog/default-lora',
+    }
+
+    /** 左侧固定分类：id 与 i18n key（顺序即展示顺序） */
+    const MC_CATEGORIES = [
+      ['checkpoints', 'mcCatCheckpoints'],
+      ['loras', 'mcCatLoras'],
+      ['vae', 'mcCatVae'],
+      ['embeddings', 'mcCatEmbeddings'],
+      ['controlnet', 'mcCatControlnet'],
+      ['text_encoders', 'mcCatTextEncoders'],
+      ['clip_vision', 'mcCatClipVision'],
+      ['upscale_models', 'mcCatUpscaleModels'],
+      ['diffusion_models', 'mcCatDiffusionModels'],
+      ['ipadapter', 'mcCatIpadapter'],
+      ['style_models', 'mcCatStyleModels'],
+      ['latent_upscale_models', 'mcCatLatentUpscaleModels'],
+      ['audio_encoders', 'mcCatAudioEncoders'],
+      ['diffusers', 'mcCatDiffusers'],
+    ]
+
+    function formatBytes(n) {
+      if (!Number.isFinite(n) || n <= 0) return '—'
+      if (n >= 1024 ** 3) return `${(n / 1024 ** 3).toFixed(2)} GB`
+      if (n >= 1024 ** 2) return `${(n / 1024 ** 2).toFixed(1)} MB`
+      return `${Math.max(1, Math.round(n / 1024))} KB`
+    }
+
+    function formatExt(name) {
+      const i = String(name ?? '').lastIndexOf('.')
+      return i >= 0 ? String(name).slice(i + 1).toUpperCase() : ''
+    }
+
+    function civitaiPageUrl(rec) {
+      const modelId = rec?.modelId ?? rec?.versionId
+      if (!modelId) return 'https://civitai.com/'
+      return rec?.versionId
+        ? `https://civitai.com/models/${modelId}?modelVersionId=${rec.versionId}`
+        : `https://civitai.com/models/${modelId}`
+    }
+
+    /** 复制到剪贴板：优先 navigator.clipboard，失败退回 textarea + execCommand */
+    async function copyToClipboard(text) {
+      const value = String(text ?? '')
+      try {
+        if (globalThis.navigator?.clipboard?.writeText) {
+          await globalThis.navigator.clipboard.writeText(value)
+          return true
+        }
+      } catch { /* 走下面的兜底 */ }
+      try {
+        if (typeof document === 'undefined') return false
+        const el = document.createElement('textarea')
+        el.value = value
+        el.setAttribute('readonly', '')
+        el.style.position = 'fixed'
+        el.style.opacity = '0'
+        document.body.appendChild(el)
+        el.select()
+        const ok = document.execCommand('copy')
+        el.remove()
+        return Boolean(ok)
+      } catch {
+        return false
+      }
+    }
+
+    /** 一个模型文件在详情里显示的「当前搭配」：用户手选优先，否则用架构规则自动配上的 */
+    function pairingOf(file) {
+      const auto = file?.pairing?.auto ?? {}
+      const user = file?.pairing?.user
+      return user
+        ? { vae: user.vae ?? '', clip: user.clip ?? '', clipType: user.clipType ?? '' }
+        : { vae: auto.vae ?? '', clip: auto.clip ?? '', clipType: auto.clipType ?? '' }
+    }
+
+    function modelStatusKey(status) {
+      if (status === 'ready') return 'mcStatusReady'
+      if (status === 'missing') return 'mcStatusMissing'
+      if (status === 'error') return 'mcStatusError'
+      return 'mcStatusPending'
+    }
+
+    /** 工作流里实际加载的生图模型（整合包优先，其次扩散模型） */
+    function workflowBaseModel(graph) {
+      if (!graph || typeof graph !== 'object') return ''
+      let unet = ''
+      for (const node of Object.values(graph)) {
+        const inputs = node?.inputs
+        if (!inputs || typeof inputs !== 'object') continue
+        if (node.class_type === 'CheckpointLoaderSimple' && typeof inputs.ckpt_name === 'string' && inputs.ckpt_name.trim()) {
+          return inputs.ckpt_name.trim()
+        }
+        if (node.class_type === 'UNETLoader' && typeof inputs.unet_name === 'string' && inputs.unet_name.trim()) {
+          unet = inputs.unet_name.trim()
+        }
+      }
+      return unet
+    }
+
+    /**
+     * 模型页：左固定分类（带数量）｜中卡片网格（Civitai 封面 / 底模标签 / 名称 / 大小 / 格式）｜右详情抽屉。
+     * 打开即拉一次快照（宿主同时把后台 SHA256 + Civitai 反查拉起来），enriching 期间每 1.5s 轮询一次。
+     */
+    function ModelCatalog({ t, form }) {
+      const [snap, setSnap] = React.useState(null)
+      const [loading, setLoading] = React.useState(true)
+      const [error, setError] = React.useState('')
+      const [category, setCategory] = React.useState('loras')
+      const [search, setSearch] = React.useState('')
+      const [sortBy, setSortBy] = React.useState('name')
+      const [baseFilter, setBaseFilter] = React.useState('')
+      const [selectedKey, setSelectedKey] = React.useState('')
+      const [busy, setBusy] = React.useState('')
+      const [msg, setMsg] = React.useState('')
+      const [msgBad, setMsgBad] = React.useState(false)
+      const [copyHint, setCopyHint] = React.useState('')
+      // 详情里正在改的搭配：{ key, vae, clip, clipType }（只在选中模型上生效）
+      const [pairDraft, setPairDraft] = React.useState(null)
+      const alive = React.useRef(true)
+
+      React.useEffect(() => () => { alive.current = false }, [])
+
+      const load = React.useCallback(async () => {
+        try {
+          const res = await hostFetch(CATALOG_API.snapshot, { method: 'GET' })
+          const data = await res.json().catch(() => null)
+          if (!alive.current) return
+          if (!data || data.ok !== true) {
+            setError(data?.error ?? data?.reason ?? `HTTP ${res.status}`)
+            setLoading(false)
+            return
+          }
+          setError('')
+          setSnap(data)
+          setLoading(false)
+        } catch (e) {
+          if (!alive.current) return
+          setError(String(e?.message ?? e))
+          setLoading(false)
+        }
+      }, [])
+
+      React.useEffect(() => { load() }, [load])
+
+      // 后台还在补齐 → 轻量轮询，信息到了就刷到卡片上
+      React.useEffect(() => {
+        if (!snap?.enriching) return undefined
+        const timer = setInterval(() => { if (alive.current) load() }, 1500)
+        return () => clearInterval(timer)
+      }, [snap?.enriching, load])
+
+      const refresh = React.useCallback(async () => {
+        if (busy) return
+        setBusy('refresh')
+        setMsg('')
+        try {
+          await hostFetch(CATALOG_API.refresh, { method: 'POST' })
+          await load()
+        } catch (e) {
+          setMsgBad(true)
+          setMsg(interp(t('mcLoadFailed'), { reason: String(e?.message ?? e) }))
+        } finally {
+          if (alive.current) setBusy('')
+        }
+      }, [busy, load, t])
+
+      const files = Array.isArray(snap?.files) ? snap.files : []
+      const counts = {}
+      for (const c of (Array.isArray(snap?.categories) ? snap.categories : [])) counts[c.id] = c.count
+      const baseSet = new Set()
+      for (const f of files) {
+        const base = f.civitai?.baseModel
+        if (typeof base === 'string' && base.length > 0) baseSet.add(base)
+      }
+      const baseOptions = [...baseSet].sort((a, b) => a.localeCompare(b))
+      const q = search.trim().toLowerCase()
+      const matched = files.filter((f) => {
+        if (f.folder !== category) return false
+        if (q && !`${f.name} ${f.rel} ${f.civitai?.modelName ?? ''}`.toLowerCase().includes(q)) return false
+        const base = f.civitai?.baseModel ?? ''
+        if (baseFilter === '__none__') return base === ''
+        if (baseFilter) return base === baseFilter
+        return true
+      })
+      const sorted = [...matched].sort((a, b) => {
+        if (sortBy === 'size') return (b.size ?? 0) - (a.size ?? 0) || a.name.localeCompare(b.name)
+        if (sortBy === 'base') {
+          const c = String(a.civitai?.baseModel ?? '').localeCompare(String(b.civitai?.baseModel ?? ''))
+          return c !== 0 ? c : a.name.localeCompare(b.name)
+        }
+        return a.name.localeCompare(b.name, 'zh')
+      })
+      const selected = selectedKey ? files.find((f) => f.key === selectedKey) ?? null : null
+      // 默认 LoRA 按勾选时间编号，列表角标与详情说明共用
+      const defaultOrder = new Map(
+        files.filter((f) => Number.isFinite(f.defaultLora))
+          .sort((a, b) => a.defaultLora - b.defaultLora || a.key.localeCompare(b.key))
+          .map((f, i) => [f.key, i + 1]),
+      )
+
+      const copy = async (text) => {
+        const ok = await copyToClipboard(text)
+        if (!alive.current) return
+        setCopyHint(ok ? `✓ ${t('mcCopied')}` : t('mcCopyFailed'))
+        setTimeout(() => { if (alive.current) setCopyHint('') }, 1800)
+      }
+
+      const savePairing = async (key, values) => {
+        setBusy('pairing')
+        setMsg('')
+        try {
+          const res = await hostFetch(CATALOG_API.pairing, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ key, vae: values.vae, clip: values.clip, clipType: values.clipType }),
+          })
+          const data = await res.json().catch(() => null)
+          if (!alive.current) return
+          if (data?.ok) {
+            setMsgBad(false)
+            setMsg(t('mcPairSaved'))
+            setPairDraft(null)
+            await load()
+          } else {
+            setMsgBad(true)
+            setMsg(interp(t('mcPairSaveFailed'), { reason: data?.reason ?? `HTTP ${res.status}` }))
+          }
+        } catch (e) {
+          if (!alive.current) return
+          setMsgBad(true)
+          setMsg(interp(t('mcPairSaveFailed'), { reason: String(e?.message ?? e) }))
+        } finally {
+          if (alive.current) setBusy('')
+        }
+      }
+
+      const applyPairing = async (values) => {
+        if (!form || typeof form.mutate !== 'function') {
+          setMsgBad(true)
+          setMsg(interp(t('mcPairApplyFailed'), { reason: 'no config form' }))
+          return
+        }
+        setBusy('apply')
+        setMsg('')
+        try {
+          await form.mutate([
+            { op: 'set', path: ['draw', 'vae'], value: values.vae },
+            { op: 'set', path: ['draw', 'clip'], value: values.clip },
+            { op: 'set', path: ['draw', 'clipType'], value: values.clipType },
+          ])
+          if (!alive.current) return
+          setMsgBad(false)
+          setMsg(t('mcPairApplied'))
+          await load()
+        } catch (e) {
+          if (!alive.current) return
+          setMsgBad(true)
+          setMsg(interp(t('mcPairApplyFailed'), { reason: String(e?.message ?? e) }))
+        } finally {
+          if (alive.current) setBusy('')
+        }
+      }
+
+      const toggleDefaultLora = async (file, enabled) => {
+        setBusy('default')
+        setMsg('')
+        try {
+          const res = await hostFetch(CATALOG_API.defaultLora, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ key: file.key, enabled }),
+          })
+          const data = await res.json().catch(() => null)
+          if (!alive.current) return
+          if (data?.ok) {
+            setMsgBad(false)
+            setMsg('')
+            await load()
+          } else {
+            setMsgBad(true)
+            setMsg(interp(t('mcDefaultSaveFailed'), { reason: data?.reason ?? `HTTP ${res.status}` }))
+          }
+        } catch (e) {
+          if (!alive.current) return
+          setMsgBad(true)
+          setMsg(interp(t('mcDefaultSaveFailed'), { reason: String(e?.message ?? e) }))
+        } finally {
+          if (alive.current) setBusy('')
+        }
+      }
+
+      const effectiveOf = (file) => {
+        if (pairDraft && pairDraft.key === file.key) return pairDraft
+        return pairingOf(file)
+      }
+
+      const changePairing = (file, field, value) => {
+        const current = effectiveOf(file)
+        const next = {
+          key: file.key,
+          vae: current.vae ?? '',
+          clip: current.clip ?? '',
+          clipType: current.clipType ?? '',
+          [field]: value,
+        }
+        setPairDraft(next)
+        savePairing(file.key, next)
+      }
+
+      const kv = (label, value) => (
+        value === '' || value === null || value === undefined
+          ? null
+          : h('div', { 'data-mc-kv': '' },
+            h('span', { 'data-mc-k': '' }, label),
+            h('span', { 'data-mc-v': '' }, String(value)))
+      )
+
+      const selectRow = (label, options, value, onChange) => {
+        const opts = Array.isArray(options) ? options.filter((v) => typeof v === 'string' && v.length > 0) : []
+        const list = value && !opts.includes(value) ? [value, ...opts] : opts
+        return h('label', { 'data-mc-field': '' },
+          h('span', { 'data-mc-field-label': '' }, label),
+          h('select', {
+            'data-comfy-select': '',
+            'data-mc-select': '',
+            value: value ?? '',
+            onChange: (e) => onChange(e.target.value),
+          },
+            h('option', { value: '' }, t('mcPairPick')),
+            ...list.map((v) => h('option', { key: v, value: v }, v))))
+      }
+
+      const renderPairing = (file) => {
+        const kind = file.pairing?.kind ?? 'other'
+        if (kind === 'checkpoint') {
+          return h('div', { 'data-mc-sec': '', 'data-mc-pairing': '' },
+            h('div', { 'data-mc-sec-title': '' }, t('mcPairing')),
+            h('div', { 'data-ws-note': '' }, t('mcPairCheckpoint')))
+        }
+        if (kind !== 'diffusion') return null
+        const p = file.pairing
+        const eff = effectiveOf(file)
+        const note = p.profiled
+          ? interp(t('mcPairAutoNote'), { arch: p.architecture })
+            + ((p.vaeTokens?.length || p.clipTokens?.length)
+              ? ' · ' + interp(t('mcPairTokens'), { vae: (p.vaeTokens ?? []).join('/'), clip: (p.clipTokens ?? []).join('/') })
+              : '')
+          : interp(t(p.architecture && p.architecture !== 'unknown' ? 'mcPairUnprofiled' : 'mcPairUnknownArch'), { arch: p.architecture || 'unknown' })
+        return h('div', { 'data-mc-sec': '', 'data-mc-pairing': '' },
+          h('div', { 'data-mc-sec-title': '' }, t('mcPairing')),
+          h('div', { 'data-ws-note': '' }, note),
+          selectRow(t('mcPairVae'), snap?.options?.vae ?? [], eff.vae, (v) => changePairing(file, 'vae', v)),
+          selectRow(t('mcPairClip'), snap?.options?.text_encoders ?? [], eff.clip, (v) => changePairing(file, 'clip', v)),
+          selectRow(t('mcPairClipType'), snap?.options?.clipTypes ?? [], eff.clipType, (v) => changePairing(file, 'clipType', v)),
+          h('div', { 'data-mc-detail-acts': '' },
+            h('button', {
+              'data-comfy-chip': '',
+              type: 'button',
+              disabled: busy === 'apply' || (!eff.vae && !eff.clip && !eff.clipType),
+              onClick: () => applyPairing(eff),
+            }, busy === 'apply' ? t('mcApplying') : t('mcPairApply'))))
+      }
+
+      const renderDetail = () => {
+        if (!selected) {
+          return h('aside', { 'data-mc-detail': '', 'data-mc-detail-empty': '' },
+            h('div', { 'data-ws-muted': '' }, t('mcNoSelection')))
+        }
+        const f = selected
+        const rec = f.civitai
+        const loraTag = `<lora:${String(f.rel || f.name).replace(/\.[^.]+$/, '')}:1.0>`
+        const triggers = Array.isArray(f.triggers) ? f.triggers : []
+        return h('aside', { 'data-mc-detail': '' },
+          h('div', { 'data-mc-detail-head': '' },
+            h('div', { 'data-mc-detail-title': '' }, rec?.modelName || f.name),
+            rec?.versionName ? h('div', { 'data-ws-note': '' }, rec.versionName) : null,
+            h('div', { 'data-mc-detail-acts': '' },
+              rec ? h('a', {
+                'data-comfy-chip': '', href: civitaiPageUrl(rec), target: '_blank', rel: 'noreferrer',
+              }, t('mcOpenCivitai')) : null,
+              f.folder === 'loras' ? h('button', {
+                'data-comfy-chip': '', type: 'button', onClick: () => copy(loraTag),
+              }, t('mcCopyLora')) : null,
+              triggers.length > 0 ? h('button', {
+                'data-comfy-chip': '', type: 'button', onClick: () => copy(triggers.join(', ')),
+              }, t('mcCopyTriggers')) : null,
+              copyHint ? h('span', { 'data-mc-msg': '' }, copyHint) : null)),
+
+          h('div', { 'data-mc-kvs': '' },
+            kv(t('mcMetaType'), rec?.modelType ?? ''),
+            kv(t('mcMetaBase'), rec?.baseModel ?? ''),
+            kv(t('mcMetaVersion'), rec?.versionName ?? ''),
+            kv(t('mcMetaSize'), formatBytes(f.size)),
+            kv(t('mcMetaFormat'), formatExt(f.name)),
+            kv(t('mcMetaFile'), f.rel),
+            kv(t('mcMetaHash'), f.sha256 || ''),
+            kv(t('mcStatusLabel'), t(modelStatusKey(f.status)))),
+
+          renderPairing(f),
+
+          f.folder === 'loras'
+            ? h('div', { 'data-mc-sec': '', 'data-mc-default': '' },
+                h('div', { 'data-mc-sec-title': '' }, t('mcDefaultLora')),
+                h('label', { 'data-mc-default-row': '' },
+                  h('input', {
+                    type: 'checkbox',
+                    'data-mc-default-check': '',
+                    checked: Number.isFinite(f.defaultLora),
+                    disabled: busy === 'default' || (!Number.isFinite(f.defaultLora) && !rec?.baseModel),
+                    onChange: (e) => toggleDefaultLora(f, e.target.checked),
+                  }),
+                  h('span', null, rec?.baseModel
+                    ? interp(t('mcDefaultLoraHint'), { base: rec.baseModel })
+                    : t('mcDefaultLoraNoBase'))))
+            : null,
+
+          h('div', { 'data-mc-sec': '' },
+            h('div', { 'data-mc-sec-title': '' }, t('mcTriggers')),
+            triggers.length > 0
+              ? triggers.map((word, i) => h('div', { key: `${i}:${word}`, 'data-mc-trigger': '' },
+                h('span', { 'data-mc-trigger-text': '' }, word),
+                h('button', {
+                  'data-comfy-chip': '', type: 'button', onClick: () => copy(word),
+                }, t('mcCopy'))))
+              : h('div', { 'data-ws-muted': '' }, t('mcTriggersEmpty'))),
+
+          rec?.images?.length
+            ? h('div', { 'data-mc-sec': '' },
+              h('div', { 'data-mc-sec-title': '' }, t('mcSamples')),
+              h('div', { 'data-mc-samples': '' },
+                ...rec.images.map((img) => h('a', {
+                  key: img.url, 'data-mc-sample': '', href: img.url, target: '_blank', rel: 'noreferrer',
+                }, h('img', { src: img.url, alt: '', loading: 'lazy' })))))
+            : null,
+
+          msg ? h('div', { 'data-mc-msg': '', 'data-bad': msgBad ? '' : undefined }, msg) : null)
+      }
+
+      if (loading && !snap) {
+        return h('div', { 'data-ws-body': '' }, h('div', { 'data-comfy-msg': '' }, t('mcLoading')))
+      }
+
+      return h('div', { 'data-mc': '' },
+        error ? h('div', { 'data-comfy-msg': '', 'data-bad': '' }, interp(t('mcLoadFailed'), { reason: error })) : null,
+        snap && snap.online === false ? h('div', { 'data-ws-note': '' }, t('mcOffline')) : null,
+
+        h('div', { 'data-mc-toolbar': '' },
+          h('input', {
+            'data-comfy-input': '', 'data-mc-search': '', type: 'search',
+            placeholder: t('mcSearchPlaceholder'), value: search,
+            onChange: (e) => setSearch(e.target.value),
+          }),
+          h('select', {
+            'data-comfy-select': '', 'data-mc-sort': '', value: sortBy,
+            onChange: (e) => setSortBy(e.target.value),
+          },
+            h('option', { value: 'name' }, t('mcSortName')),
+            h('option', { value: 'size' }, t('mcSortSize')),
+            h('option', { value: 'base' }, t('mcSortBase'))),
+          h('select', {
+            'data-comfy-select': '', 'data-mc-basefilter': '', value: baseFilter,
+            onChange: (e) => setBaseFilter(e.target.value),
+          },
+            h('option', { value: '' }, t('mcFilterAllBase')),
+            ...baseOptions.map((b) => h('option', { key: b, value: b }, b)),
+            h('option', { value: '__none__' }, t('mcFilterUnknownBase'))),
+          h('button', {
+            'data-comfy-chip': '', type: 'button', disabled: Boolean(busy) || loading, onClick: refresh,
+          }, busy === 'refresh' ? t('wsRefreshing') : t('wsRefresh')),
+          snap?.progress
+            ? h('span', { 'data-ws-note': '' }, interp(t('mcProgress'), {
+              hashed: snap.progress.hashed ?? 0, fetched: snap.progress.fetched ?? 0, total: snap.progress.total ?? 0,
+            }))
+            : null,
+          copyHint ? h('span', { 'data-mc-msg': '' }, copyHint) : null),
+
+        msg && !selected ? h('div', { 'data-mc-msg': '', 'data-bad': msgBad ? '' : undefined }, msg) : null,
+
+        h('div', { 'data-mc-body': '' },
+          h('div', { 'data-mc-cats': '' },
+            ...MC_CATEGORIES.map(([id, labelKey]) => h('button', {
+              key: id, type: 'button', 'data-mc-cat': '',
+              'data-on': category === id ? '' : undefined,
+              onClick: () => { setCategory(id); setSelectedKey('') },
+            },
+              h('span', null, t(labelKey)),
+              h('span', { 'data-mc-count': '' }, String(counts[id] ?? 0))))),
+          h('div', { 'data-mc-main': '' },
+            sorted.length === 0
+              ? h('div', { 'data-ws-muted': '' }, t('mcEmptyCategory'))
+              : h('div', { 'data-mc-grid': '' }, ...sorted.map((f) => {
+                const rec = f.civitai
+                const cover = rec?.images?.[0]?.url ?? ''
+                const base = rec?.baseModel ?? ''
+                return h('button', {
+                  key: f.key, type: 'button', 'data-mc-card': '',
+                  'data-on': selectedKey === f.key ? '' : undefined,
+                  title: f.name,
+                  onClick: () => { setSelectedKey(f.key); setMsg(''); setPairDraft(null) },
+                },
+                  h('div', { 'data-mc-cover': '' },
+                    cover
+                      ? h('img', { 'data-mc-cover-img': '', src: cover, alt: '', loading: 'lazy' })
+                      : h('div', { 'data-mc-cover-ph': '' }, formatExt(f.name) || '?'),
+                    base ? h('span', { 'data-mc-badge': '' }, base) : null,
+                    defaultOrder.has(f.key)
+                      ? h('span', { 'data-mc-default-badge': '' }, interp(t('mcDefaultBadge'), { order: defaultOrder.get(f.key) }))
+                      : null),
+                  h('div', { 'data-mc-card-body': '' },
+                    h('div', { 'data-mc-name': '' }, f.name),
+                    h('div', { 'data-mc-meta': '' },
+                      h('span', null, formatBytes(f.size)),
+                      formatExt(f.name) ? h('span', null, formatExt(f.name)) : null,
+                      f.status !== 'ready' ? h('span', null, t(modelStatusKey(f.status))) : null)))
+              }))),
+          renderDetail()))
+    }
+
     /**
      * 会话视图组件。conversation.view 的注册组件会收到注入的 props；
      * 这里只依赖 hostFetch（全局可用），不强依赖具体 props 形状。
      */
-    function ComfyWorkspace({ t }) {
+    function ComfyWorkspace({ t, form, sessionId }) {
       const [tab, setTab] = React.useState('workflow')
       const [snapshot, setSnapshot] = React.useState(null)
       const [loading, setLoading] = React.useState(true)
@@ -2442,6 +3212,7 @@ window.__ModuleLoader__.load({
       const [submitMsg, setSubmitMsg] = React.useState('')
       const [deleteMsg, setDeleteMsg] = React.useState('')
       const [deleting, setDeleting] = React.useState(() => new Set())
+      const [loraFit, setLoraFit] = React.useState({ model: '', fits: {}, loading: false })
       const alive = React.useRef(true)
       React.useEffect(() => () => { alive.current = false }, [])
       // 切换工作流时清掉图例高亮、节点选中和暂存修改；LoRA 草稿清空（只记本次新增）
@@ -2451,6 +3222,27 @@ window.__ModuleLoader__.load({
         setStagedEdits({})
         setLoraDraft([])
       }, [selected])
+
+      // LoRA 下拉按「当前工作流的生图模型」过滤：只列适配的，与执行链同一套判定
+      const fitBase = tab === 'workflow' && selected?.graph ? workflowBaseModel(selected.graph) : ''
+      React.useEffect(() => {
+        if (tab !== 'workflow' || !selected?.graph) return undefined
+        let cancelled = false
+        setLoraFit((prev) => ({ ...prev, loading: true }))
+        hostFetch(WORKSPACE_API.loraFit, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ model: fitBase, sessionId: sessionId ?? '' }),
+        }).then((res) => res.json()).then((data) => {
+          if (cancelled || !alive.current) return
+          setLoraFit({ model: data?.model ?? fitBase, fits: data?.fits ?? {}, loading: false })
+        }).catch(() => {
+          if (cancelled || !alive.current) return
+          // 拿不到适配清单时不过滤，避免把 LoRA 下拉清空
+          setLoraFit({ model: fitBase, fits: {}, loading: false })
+        })
+        return () => { cancelled = true }
+      }, [tab, selected, fitBase, sessionId])
 
       const refresh = React.useCallback(async () => {
         setLoading(true)
@@ -2598,15 +3390,21 @@ window.__ModuleLoader__.load({
       }, [refresh, t])
 
       const offline = snapshot && snapshot.online === false
+      const allLoras = snapshot?.modelFolders?.loras ?? snapshot?.loras ?? []
+      const hasFitData = Object.keys(loraFit.fits).length > 0
+      const allowedLoras = Array.isArray(allLoras) && hasFitData
+        ? allLoras.filter((name) => loraFit.fits[name]?.status !== 'unfit')
+        : allLoras
+      const fitNote = hasFitData && allowedLoras.length === 0 ? t('wsLoraFitNone') : ''
       return h('div', { 'data-comfy-workspace': '' },
         h('div', { 'data-ws-toolbar': '' },
           h('div', { 'data-ws-tabs': '' },
-            ...[['workflow', 'wsWorkflow'], ['images', 'wsImages'], ['queue', 'wsQueue']].map(([key, label]) =>
+            ...[['workflow', 'wsWorkflow'], ['images', 'wsImages'], ['queue', 'wsQueue'], ['models', 'wsModels']].map(([key, label]) =>
               h('button', {
                 key, 'data-comfy-chip': '', 'data-on': tab === key ? '' : undefined,
                 type: 'button', onClick: () => setTab(key),
               }, t(label)))),
-          h('button', {
+          tab === 'models' ? null : h('button', {
             'data-comfy-chip': '', type: 'button', disabled: loading,
             onClick: refresh,
           }, loading ? t('wsRefreshing') : t('wsRefresh'))),
@@ -2663,9 +3461,11 @@ window.__ModuleLoader__.load({
                   record: selected, selectedNodeId, t,
                   stagedEdits, onStage: stageEdit, onClearStaged: clearStaged, onSubmitAll: submitAll, submitting,
                   // LoRA 编辑器只显示本次新增；增删走 params → rebuildLoraChain
-                  loras: snapshot?.modelFolders?.loras ?? snapshot?.loras,
+                  loras: allowedLoras,
                   loraList: loraDraft,
                   onLoraChange: setLoraDraft,
+                  fitNote: fitNote,
+                  fitLoading: loraFit.loading,
                   sources: {
                     samplers: snapshot?.samplers?.length ? snapshot.samplers : FALLBACK_SAMPLERS,
                     schedulers: snapshot?.schedulers?.length ? snapshot.schedulers : FALLBACK_SCHEDULERS,
@@ -2674,7 +3474,7 @@ window.__ModuleLoader__.load({
                     diffusion_models: snapshot?.modelFolders?.diffusion_models,
                     vae: snapshot?.modelFolders?.vae,
                     text_encoders: snapshot?.modelFolders?.text_encoders,
-                    loras: snapshot?.modelFolders?.loras ?? snapshot?.loras,
+                    loras: allowedLoras,
                   },
                 }))
             : h('div', { 'data-comfy-msg': '' }, t('wsSelectWorkflow')))
@@ -2693,6 +3493,9 @@ window.__ModuleLoader__.load({
             else setTab('workflow')
           },
         })) : null,
+
+        // 模型页：本机模型目录 + Civitai 补齐 + 搭配。自己管数据与「刷新」按钮。
+        tab === 'models' ? h('div', { 'data-ws-body': '' }, h(ModelCatalog, { t, form })) : null,
 
         h(Lightbox, { image: enlarged, t, onClose: () => setEnlarged(null), onFind: findWorkflow, onDelete: deleteImage, deleting })
       )
@@ -2768,7 +3571,8 @@ window.__ModuleLoader__.load({
         order: 60,
         label: () => t('viewTab'),
         locale: NS,
-      }, () => h(ComfyWorkspace, { t })))
+        inject: (sessionId) => ({ t, form, sessionId }),
+      }, ComfyWorkspace))
     }
 
     return { inject, apply }

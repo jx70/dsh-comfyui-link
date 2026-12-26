@@ -17,8 +17,8 @@ import { ARCHITECTURE } from '../lib/model-engine/model-types.mjs'
 import { COMPATIBILITY_STATUS as CS } from '../lib/model-engine/adapter-types.mjs'
 
 // ── 1. 架构判断对照 ────────────────────────────────────────────────────
-test('相同结论：Illustrious-XL 新旧引擎都判 sdxl', () => {
-  const name = 'Illustrious-XL-v2.0.safetensors'
+test('相同结论：fake-illustrious 新旧引擎都判 sdxl', () => {
+  const name = 'fake-illustrious-sdxl.safetensors'
   assert.equal(inferModelFamily(name), 'sdxl')
   assert.equal(identifyModel(name).family, 'sdxl')
   // PHASE 10：confidence 统一委托 registry，纯文件名命中只给 medium（不再有 high）
@@ -27,7 +27,7 @@ test('相同结论：Illustrious-XL 新旧引擎都判 sdxl', () => {
 })
 
 test('PHASE 9 后已统一：anima 新旧引擎都判 anima（家族层曾经的误判点已修正）', () => {
-  const name = 'anima-base-v1.0.safetensors'
+  const name = 'fake-anima.safetensors'
   // 架构判断单一来源：inferModelFamily 委托新引擎，家族层不再判 unknown
   assert.equal(inferModelFamily(name), 'anima')
   const old = identifyModel(name)
@@ -41,7 +41,7 @@ test('PHASE 9 后已统一：anima 新旧引擎都判 anima（家族层曾经的
 })
 
 test('PHASE 9 后已统一：krea 新旧引擎都判 krea；confidence 也统一为 medium', () => {
-  const name = 'Krea2-Turbo-fp8_v10.safetensors'
+  const name = 'fake-krea2.safetensors'
   assert.equal(inferModelFamily(name), 'krea')
   assert.equal(identifyModel(name).family, 'krea')
   assert.equal(identifyModel(name).confidence, 'medium', 'PHASE 10：confidence 委托 registry，krea 是 known 架构非弱特征 → medium')
@@ -66,10 +66,10 @@ test('未知架构：两引擎都保留 unknown，不强映射到 sd15/sdxl', ()
 
 // ── 3. 置信度对照 ──────────────────────────────────────────────────────
 test('置信度：旧引擎 high 已收敛到 medium，新 high 仍需强证据、文件名只 medium', () => {
-  assert.equal(identifyModel('Illustrious-XL-v2.0.safetensors').confidence, 'medium')
-  const newMedium = detectModel('Illustrious-XL-v2.0.safetensors')
+  assert.equal(identifyModel('fake-illustrious-sdxl.safetensors').confidence, 'medium')
+  const newMedium = detectModel('fake-illustrious-sdxl.safetensors')
   assert.equal(newMedium.confidence.level, 'medium', '新引擎纯文件名只给 medium，不把文件名当强证据')
-  const newStrong = detectModel('Illustrious-XL-v2.0.safetensors', { userArchitecture: 'sdxl' })
+  const newStrong = detectModel('fake-illustrious-sdxl.safetensors', { userArchitecture: 'sdxl' })
   assert.equal(newStrong.confidence.level, 'high', '用户强证据才 high')
 })
 
@@ -112,9 +112,9 @@ test('目录请求失败：旧引擎无法区分（modelIndex 吞成空数组）
 
 // ── 5. 模型候选选择 / checkpoint ───────────────────────────────────────
 test('checkpoint 候选：旧 resolveModels 直接返回整合包（自带三件套假设）', () => {
-  const index = { diffusion_models: [], checkpoints: ['Illustrious-XL-v2.0.safetensors'], text_encoders: [], vae: [], loras: [] }
-  const r = resolveModels(index, { unet: 'Illustrious-XL-v2.0.safetensors', strict: true })
-  assert.equal(r.checkpoint, 'Illustrious-XL-v2.0.safetensors')
+  const index = { diffusion_models: [], checkpoints: ['fake-illustrious-sdxl.safetensors'], text_encoders: [], vae: [], loras: [] }
+  const r = resolveModels(index, { unet: 'fake-illustrious-sdxl.safetensors', strict: true })
+  assert.equal(r.checkpoint, 'fake-illustrious-sdxl.safetensors')
   assert.equal(r.family, undefined, '整合包分支绕过 pickCompatible，不推断 family')
   assert.ok(!r.warnings.some((w) => /VAE|编码器/.test(w)), '旧引擎不提示组件未验证')
 })
@@ -124,12 +124,12 @@ test('checkpoint 信任边界：新引擎无 header 时 needs_confirmation（旧
     status: 'ready', runtime: { connected: true },
     nodes: { available: ['CheckpointLoaderSimple'], definitions: {} },
     models: {
-      checkpoints: { status: 'ok', files: ['Illustrious-XL-v2.0.safetensors'], error: null },
+      checkpoints: { status: 'ok', files: ['fake-illustrious-sdxl.safetensors'], error: null },
       textEncoders: { status: 'ok', files: [], error: null }, vaes: { status: 'ok', files: [], error: null },
     },
   }
   const r = analyzeModelCompatibility(
-    { filename: 'Illustrious-XL-v2.0.safetensors', modelType: 'checkpoint' }, snap,
+    { filename: 'fake-illustrious-sdxl.safetensors', modelType: 'checkpoint' }, snap,
     { modelEnvironment: { userArchitecture: 'sdxl' } },
   )
   assert.equal(r.status, CS.NEEDS_CONFIRMATION, '新引擎保守：组件未验证不判 ready')
@@ -138,20 +138,20 @@ test('checkpoint 信任边界：新引擎无 header 时 needs_confirmation（旧
 
 // ── 6. strict 相关结果保持原样 ────────────────────────────────────────
 test('strict：认得出 anima 但无配套规则时仍拦下（不拿 stable_diffusion 兜底）', () => {
-  const index = { diffusion_models: ['anima-base-v1.0.safetensors'], checkpoints: [], text_encoders: [], vae: [], loras: [] }
+  const index = { diffusion_models: ['fake-anima.safetensors'], checkpoints: [], text_encoders: [], vae: [], loras: [] }
   // 旧行为是「认不出模型系列」；现在认得出架构，但改由「无搭配规则」拦下 —— 拦截结果一致、理由更准
   assert.throws(
-    () => resolveModels(index, { unet: 'anima-base-v1.0.safetensors', strict: true }),
+    () => resolveModels(index, { unet: 'fake-anima.safetensors', strict: true }),
     (error) => /认得出是 anima 架构/.test(error.message)
       && /没有已知的文本编码器 \/ VAE 搭配规则/.test(error.message)
       && /没有换模型/.test(error.message),
   )
   // 非 strict 时不阻断，但依赖一律留空、不猜配套
-  const loose = resolveModels(index, { unet: 'anima-base-v1.0.safetensors' })
+  const loose = resolveModels(index, { unet: 'fake-anima.safetensors' })
   assert.equal(loose.clip, '')
   assert.equal(loose.vae, '')
   assert.notEqual(loose.clipType, 'stable_diffusion')
-  const d = detectModel('anima-base-v1.0.safetensors')
+  const d = detectModel('fake-anima.safetensors')
   assert.equal(d.architecture, ARCHITECTURE.ANIMA)
   assert.equal(typeof d.compatibility.status, 'string')
 })
@@ -164,7 +164,7 @@ test('FAMILY_HINTS 与 adapter 依据一致：sdxl clipType/vaeTokens 未变', (
 
 // ── 7. 证据充分性判断 ──────────────────────────────────────────────────
 test('PHASE 9 后：anima 的家族层与能力层不再矛盾（架构与用途分离）', () => {
-  const name = 'anima-base-v1.0.safetensors'
+  const name = 'fake-anima.safetensors'
   // 统一后 family 层也认得出 anima；confidence 也统一（registry 给 medium）
   assert.equal(identifyModel(name).family, 'anima')
   assert.equal(identifyModel(name).confidence, 'medium')

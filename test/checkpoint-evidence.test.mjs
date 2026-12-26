@@ -28,7 +28,7 @@ function snap(over = {}) {
     }, evidence: [], warnings: [], errors: [], ...over,
   }
 }
-const input = { filename: 'Illustrious-XL-v2.0.safetensors', modelType: 'checkpoint' }
+const input = { filename: 'fake-illustrious-sdxl.safetensors', modelType: 'checkpoint' }
 const env = { modelEnvironment: { userArchitecture: 'sdxl' } }
 
 // ── 组件结构证据 ───────────────────────────────────────────────────────
@@ -120,8 +120,8 @@ test('不因文件名相似自动绑定外部依赖', () => {
   ])
   // 环境里只有 qwen 系 TE/VAE，但 SDXL checkpoint 有结构证据 → 不自动绑 qwen
   const s = snap({ models: {
-    textEncoders: { status: 'ok', files: ['qwen3vl_8b.safetensors'], error: null },
-    vaes: { status: 'ok', files: ['qwen_image_vae.safetensors'], error: null },
+    textEncoders: { status: 'ok', files: ['fake_qwen3vl_te.safetensors'], error: null },
+    vaes: { status: 'ok', files: ['fake_qwen_image_vae_alt.safetensors'], error: null },
   } })
   const r = analyzeModelCompatibility(input, s, { ...env, safetensorsHeader: h })
   assert.equal(r.dependencies.length, 0, '有组件结构证据时不生成 qwen 外部依赖')

@@ -252,7 +252,7 @@ test('架构边界：节点/模型存在不确认架构；runtimeToEvidence 全 
       CLIPLoader: { input: { required: { clip_name: ['STRING', {}], type: [['qwen_image'], {}] }, optional: {} }, output: ['CLIP'] },
     }),
   })
-  const snap = await inspectRuntime({ client, rawFetch: fakeFetch({ qwen_image: ['qwen3vl_8b.safetensors'] }), baseUrl: 'http://fake:8188' })
+  const snap = await inspectRuntime({ client, rawFetch: fakeFetch({ qwen_image: ['fake_qwen3vl_te.safetensors'] }), baseUrl: 'http://fake:8188' })
   assert.ok(snap.nodes.available.includes('AnimaLLLiteApply'))
   assert.ok(snap.models.diffusionModels.files.length > 0 || snap.models.loras.files.length > 0)
   const ev = runtimeToEvidence(snap)
@@ -262,7 +262,7 @@ test('架构边界：节点/模型存在不确认架构；runtimeToEvidence 全 
 })
 
 test('架构边界：qwen_image 编码器 / AnimaLLLiteApply 节点存在不改变 ModelDetector 结果', async () => {
-  const snap = await inspectRuntime({ client: fakeClient(), rawFetch: fakeFetch({ text_encoders: ['qwen3vl_8b.safetensors'] }), baseUrl: 'http://fake:8188' })
+  const snap = await inspectRuntime({ client: fakeClient(), rawFetch: fakeFetch({ text_encoders: ['fake_qwen3vl_te.safetensors'] }), baseUrl: 'http://fake:8188' })
   const evidence = runtimeToEvidence(snap)
   // 只把运行时证据作上下文注入，不改 architecture
   const d = detectModel('totally-random.safetensors', {

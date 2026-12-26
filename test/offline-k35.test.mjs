@@ -121,14 +121,17 @@ test('源码快照：任何入口都不 spawn / exec main.py，也没有自动�
     if (childProcRe.test(lines[i])) callSites.push(i)
   }
 
-  // 唯一的子进程调用是 pickDirectory 里弹 powershell 文件夹选择框。
+  // 两处子进程调用：pickDirectory 弹 powershell 文件夹选择框；内嵌 lora-download skill 用本机 Python 跑脚本。
   assert.equal(
-    callSites.length, 1,
-    `期望只有 1 处子进程调用，实际 ${callSites.length} 处（行 ${callSites.map((i) => i + 1).join(',')}）`,
+    callSites.length, 2,
+    `期望 2 处子进程调用，实际 ${callSites.length} 处（行 ${callSites.map((i) => i + 1).join(',')}）`,
   )
   const window = lines.slice(Math.max(0, callSites[0] - 20), callSites[0] + 12).join('\n')
-  assert.match(window, /powershell|pickDirectory/, '唯一的子进程调用必须是 powershell 文件夹选择框')
+  assert.match(window, /powershell|pickDirectory/, '第一处子进程调用必须是 powershell 文件夹选择框')
   assert.doesNotMatch(window, /main\.py|\bpython\b/i, '文件夹选择框不该夹带 main.py / python 启动参数')
+  const skillWindow = lines.slice(Math.max(0, callSites[1] - 20), callSites[1] + 6).join('\n')
+  assert.match(skillWindow, /spawnPythonOnce|pythonCandidates|runSkillScript/, '第二处子进程调用必须是内嵌 skill 的 Python 脚本')
+  assert.doesNotMatch(skillWindow, /main\.py/i, 'skill 的 Python 调用不该夹带 main.py')
 
   // 撇开调用点，也不能有任何把 main.py 当命令启动的写法。
   // 注：deriveOutputRoot 里从 system_stats.argv 只读推导 output 目录的 main.py 是合法用途，

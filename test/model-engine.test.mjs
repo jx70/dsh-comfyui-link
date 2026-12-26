@@ -48,7 +48,7 @@ test('detectModel 正常识别已有架构（flux/sd3/sdxl/sd15/hunyuan/cascade�
   const cases = [
     ['flux1-dev.safetensors', ARCHITECTURE.FLUX],
     ['sd3.5_large.safetensors', ARCHITECTURE.SD3],
-    ['Illustrious-XL-v2.0.safetensors', ARCHITECTURE.SDXL],
+    ['fake-illustrious-sdxl.safetensors', ARCHITECTURE.SDXL],
     ['v1-5-pruned-emaonly.safetensors', ARCHITECTURE.SD15],
     ['hunyuan_video_t2v.safetensors', ARCHITECTURE.HUNYUAN],
     ['stable_cascade_b.safetensors', ARCHITECTURE.CASCADE],
@@ -67,26 +67,26 @@ test('detectModel 正常识别已有架构（flux/sd3/sdxl/sd15/hunyuan/cascade�
 
 // ── 2. anima 文件名识别 ────────────────────────────────────────────────
 test('anima 文件名识别为 anima 架构，且不与 sd15/sdxl 混淆', () => {
-  const d = detectModel('anima-base-v1.0.safetensors')
+  const d = detectModel('fake-anima.safetensors')
   assert.equal(d.architecture, ARCHITECTURE.ANIMA)
   assert.equal(d.confidence.level, CONFIDENCE_LEVEL.MEDIUM)
   assert.equal(d.compatibility.status, DETECTION_STATUS.NEEDS_CONFIRMATION)
   assert.ok(d.evidence.some((e) => e.architecture === ARCHITECTURE.ANIMA))
   // PHASE 9：架构判断已统一。inferModelFamily 内部委托新引擎，
   // 不再维护第二套正则表 —— 否则 comfy_models 显示 anima、comfy_run 判 unknown。
-  assert.equal(inferModelFamily('anima-base-v1.0.safetensors'), ARCHITECTURE.ANIMA)
-  assert.ok(labelModel('anima-base-v1.0.safetensors').some((l) => l.includes('文生图')))
+  assert.equal(inferModelFamily('fake-anima.safetensors'), ARCHITECTURE.ANIMA)
+  assert.ok(labelModel('fake-anima.safetensors').some((l) => l.includes('文生图')))
 })
 
 // ── 3. krea 文件名识别 ─────────────────────────────────────────────────
 test('krea 文件名识别为 krea 架构（独立于 anima）', () => {
-  const d = detectModel('Krea2-Turbo-fp8_v10.safetensors')
+  const d = detectModel('fake-krea2.safetensors')
   assert.equal(d.architecture, ARCHITECTURE.KREA)
   assert.notEqual(d.architecture, ARCHITECTURE.ANIMA)
   assert.ok(d.evidence.some((e) => e.architecture === ARCHITECTURE.KREA))
   // PHASE 9：同一条统一来源。注意 model-manager 的 familyConfidence 是另一套
   // 独立的 confidence 基线（仍钉死 low），两者不冲突。
-  assert.equal(inferModelFamily('Krea2-Turbo-fp8_v10.safetensors'), ARCHITECTURE.KREA)
+  assert.equal(inferModelFamily('fake-krea2.safetensors'), ARCHITECTURE.KREA)
 })
 
 // ── 4. pony 文件名识别 ─────────────────────────────────────────────────
@@ -143,7 +143,7 @@ test('多证据冲突：强证据之间冲突保留 unknown，强证据与文件
   assert.ok(c1.compatibility.warnings.some((w) => /强证据之间架构冲突/.test(w)))
 
   // 强证据与文件名冲突 → 以强证据为准，但降级 + 记录 conflict 证据
-  const c2 = detectModel('anima-base-v1.0.safetensors', { comfyuiArchitecture: 'flux' })
+  const c2 = detectModel('fake-anima.safetensors', { comfyuiArchitecture: 'flux' })
   assert.equal(c2.architecture, ARCHITECTURE.FLUX)
   assert.equal(c2.confidence.level, CONFIDENCE_LEVEL.MEDIUM)
   assert.equal(c2.compatibility.status, DETECTION_STATUS.NEEDS_CONFIRMATION)
@@ -196,7 +196,7 @@ test('detectModel 面对空输入与部分环境不抛错', () => {
 
 // ── 10. JSON 无损序列化 ────────────────────────────────────────────────
 test('JSON 无损序列化：round-trip 完全一致，无 undefined/NaN/循环', () => {
-  const d = detectModel('anima-base-v1.0.safetensors', {
+  const d = detectModel('fake-anima.safetensors', {
     capabilityLabels: ['文生图'],
     availableNodes: ['AnimaLLLiteApply'],
   })
@@ -251,7 +251,7 @@ test('非法输入拒绝与清洗：非对象、原型链关键字、非法枚�
 
 // ── 精简接口与旧接口兼容 ───────────────────────────────────────────────
 test('detectModelResult 返回五个必备字段', () => {
-  const r = detectModelResult('anima-base-v1.0.safetensors')
+  const r = detectModelResult('fake-anima.safetensors')
   for (const key of ['architecture', 'confidence', 'evidence', 'capabilities', 'warnings']) {
     assert.ok(Object.prototype.hasOwnProperty.call(r, key), `缺字段 ${key}`)
   }
@@ -261,7 +261,7 @@ test('detectModelResult 返回五个必备字段', () => {
 
 test('旧接口行为基线未被本阶段改变', () => {
   assert.equal(inferModelFamily('flux1-dev.safetensors'), 'flux')
-  assert.equal(inferModelFamily('Illustrious-XL-v2.0.safetensors'), 'sdxl')
+  assert.equal(inferModelFamily('fake-illustrious-sdxl.safetensors'), 'sdxl')
   assert.equal(inferModelFamily('v1-5-pruned-emaonly.safetensors'), 'sd15')
   assert.equal(inferModelFamily('random_name'), 'unknown')
   assert.equal(labelModel('flux1-dev.safetensors').some((l) => l.includes('文生图')), true)

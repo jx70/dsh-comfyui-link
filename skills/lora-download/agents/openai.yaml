@@ -1,0 +1,7 @@
+interface:
+  display_name: "LoRA下载"
+  short_description: "扫描、分类、补齐与归档本机 LoRA"
+  default_prompt: "使用 $lora-download 帮我完成……"
+
+policy:
+  allow_implicit_invocation: true

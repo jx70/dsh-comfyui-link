@@ -20,9 +20,9 @@ function snapshot(over = {}) {
     nodes: { available: ['CheckpointLoaderSimple', 'KSampler', 'CLIPTextEncode', 'VAEDecode', 'SaveImage'], unavailable: [], definitions: {} },
     models: {
       diffusionModels: { status: 'ok', files: [], error: null, duplicates: [] },
-      checkpoints: { status: 'ok', files: ['Illustrious-XL-v2.0.safetensors'], error: null, duplicates: [] },
-      textEncoders: { status: 'ok', files: ['qwen3vl_8b.safetensors'], error: null, duplicates: [] },
-      vaes: { status: 'ok', files: ['qwen_image_vae.safetensors'], error: null, duplicates: [] },
+      checkpoints: { status: 'ok', files: ['fake-illustrious-sdxl.safetensors'], error: null, duplicates: [] },
+      textEncoders: { status: 'ok', files: ['fake_qwen3vl_te.safetensors'], error: null, duplicates: [] },
+      vaes: { status: 'ok', files: ['fake_qwen_image_vae_alt.safetensors'], error: null, duplicates: [] },
       loras: { status: 'ok', files: [], error: null, duplicates: [] },
       ...(over.models ?? {}),
     },
@@ -31,7 +31,7 @@ function snapshot(over = {}) {
   }
 }
 /** 强证据声明架构的 model 输入。 */
-const sdxlCheckpoint = { filename: 'Illustrious-XL-v2.0.safetensors', modelType: 'checkpoint' }
+const sdxlCheckpoint = { filename: 'fake-illustrious-sdxl.safetensors', modelType: 'checkpoint' }
 const sdxlEnv = { modelEnvironment: { userArchitecture: 'sdxl' } }
 
 // ── 整体状态 ───────────────────────────────────────────────────────────
@@ -201,7 +201,7 @@ test('回归：旧 ModelDescriptor（无新字段）仍兼容', () => {
 })
 
 test('回归：文件名精确匹配只判 file_found，不判架构兼容已验证', () => {
-  const m = createModelDescriptor({ filename: 'x.safetensors', requirements: { textEncoder: 'qwen3vl_8b.safetensors' } })
+  const m = createModelDescriptor({ filename: 'x.safetensors', requirements: { textEncoder: 'fake_qwen3vl_te.safetensors' } })
   const r = resolveModelDependencies(m, snapshot())
   const te = r.dependencies.find((d) => d.role === 'text_encoder')
   assert.equal(te.fileFound, true)
@@ -210,7 +210,7 @@ test('回归：文件名精确匹配只判 file_found，不判架构兼容已验
 })
 
 test('回归：anima 不自动绑定 qwen TE/VAE，不自动选第一个', () => {
-  const r = analyzeModelCompatibility({ filename: 'anima-base-v1.0.safetensors' }, snapshot(), {
+  const r = analyzeModelCompatibility({ filename: 'fake-anima.safetensors' }, snapshot(), {
     modelEnvironment: { userArchitecture: 'anima' },
   })
   // anima 无 adapter → dependencyResolver 仍保守，不做架构自动规则

@@ -29,6 +29,9 @@ const EXPECTED_TOOLS = [
   'comfy_result', 'comfy_control', 'comfy_review', 'comfy_upscale', 'comfy_lora_doc',
   'comfy_inspect', 'comfy_learn', 'comfy_workflow_recommend', 'comfy_workflow_validate',
   'comfy_workflow_repair', 'comfy_prompt',
+  // 内嵌 lora-download skill 的 6 个工具
+  'comfy_lora_scan', 'comfy_lora_lookup', 'comfy_lora_classify',
+  'comfy_lora_inventory', 'comfy_lora_download', 'comfy_lora_archive',
 ]
 
 const ALLOWED_KEYS = [
@@ -36,9 +39,9 @@ const ALLOWED_KEYS = [
   'timeoutMs', 'presentCall', 'presentResult', 'projectContent', 'finalizeContent', 'deferLoading',
 ]
 
-function boot(config = {}, ctxOpts = {}) {
+function boot(config = {}, ctxOpts = {}, pluginOptions = {}) {
   const fake = createFakeCtx(ctxOpts)
-  plugin.apply(fake.ctx, config)
+  plugin.apply(fake.ctx, config, pluginOptions)
   return fake
 }
 
@@ -140,7 +143,7 @@ test('不能有 default 导出（cordis 的 unwrapExports 会丢掉 inject）', 
   assert.equal(plugin.default, undefined)
 })
 
-test('16 个工具全部注册，名字与文档一致', () => {
+test('22 个工具全部注册，名字与文档一致', () => {
   const { tools } = boot()
   assert.deepEqual([...tools.keys()], EXPECTED_TOOLS)
 })
@@ -745,7 +748,7 @@ test('comfy_run / comfy_review 的 lora_doc 只认 auto 与 off', () => {
 
 test('comfy_models：开头报「当前绘图配置」，LoRA 附角色别名，且不再点名某个模型', async () => {
   const root = await mkdtemp(join(tmpdir(), 'comfyui-models-alias-'))
-  const server = await startFakeComfy({ loras: ['yume-anima.safetensors'], diffusion_models: ['anima-base-v1.0.safetensors'] })
+  const server = await startFakeComfy({ loras: ['fake-yume-anima.safetensors'], diffusion_models: ['fake-anima.safetensors'] })
   try {
     await writeFile(join(root, '星野梦梦_Anima_LoRA_提示词清单.txt'), [
       '========================================================================',
@@ -754,22 +757,22 @@ test('comfy_models：开头报「当前绘图配置」，LoRA 附角色别名，
       '## 提示词',
       'hoshino yume, long light blue hair, yellow eyes, braid',
     ].join('\n'))
-    await writeFile(join(root, 'yume-anima.safetensors'), '')
+    await writeFile(join(root, 'fake-yume-anima.safetensors'), '')
     const { tools } = boot({
       baseUrl: server.baseUrl,
       timeoutMs: 2000,
-      draw: { unet: 'anima-base-v1.0.safetensors', lora: true },
+      draw: { unet: 'fake-anima.safetensors', lora: true },
       loraDocs: { dir: root },
     })
     const result = await tools.get('comfy_models').execute({}, createExec())
     // 模型看不到对话栏选了什么，只能靠这一行知道「到底在用哪个模型」
     assert.match(result.text, /当前绘图配置/)
     // k129：没有全局默认了 —— 这个会话没选过就是「自动」，但要把会用哪个模型说出来
-    assert.match(result.text, /生图模型：自动（会用 anima-base-v1\.0\.safetensors/)
+    assert.match(result.text, /生图模型：自动（会用 fake-anima\.safetensors/)
     assert.match(result.text, /本会话还没选过/)
     assert.match(result.text, /LoRA：允许挂/)
     // LoRA 后面要跟角色别名，否则模型没法把「星野梦梦」和 yume-anima 联系起来
-    assert.match(result.text, /yume-anima\.safetensors[^\n]*星野梦梦/)
+    assert.match(result.text, /fake-yume-anima\.safetensors[^\n]*星野梦梦/)
     // 别再往模型脑子里灌「Illustrious / 光辉 更懂 danbooru tag」这类联想
     const description = tools.get('comfy_models').description
     assert.doesNotMatch(description, /光辉/)
@@ -805,7 +808,7 @@ test('comfy_run：没传 lora 但配了文档目录 —— 结果里说清「这
 
 test('comfy_run：lora:"auto" 认得出角色就自动挂上，并读该角色的提示词文档', async () => {
   const root = await mkdtemp(join(tmpdir(), 'comfyui-run-auto-'))
-  const server = await startFakeComfy({ loras: ['yume-anima.safetensors', 'luna_anima_v1.safetensors'] })
+  const server = await startFakeComfy({ loras: ['fake-yume-anima.safetensors', 'luna_anima_v1.safetensors'] })
   try {
     await writeFile(join(root, '星野梦梦_Anima_LoRA_提示词清单.txt'), [
       '星野梦梦（星野 ゆめ / Hoshino Yume）Anima LoRA 提示词清单',
@@ -813,19 +816,19 @@ test('comfy_run：lora:"auto" 认得出角色就自动挂上，并读该角色�
       '## 提示词',
       'hoshino yume, long light blue hair, yellow eyes, braid, serafuku',
     ].join('\n'))
-    await writeFile(join(root, 'yume-anima.safetensors'), '')
+    await writeFile(join(root, 'fake-yume-anima.safetensors'), '')
     const { tools } = boot({
       baseUrl: server.baseUrl,
       timeoutMs: 2000,
       draw: { unet: 'a-sdxl.safetensors', lora: true },
       loraDocs: { dir: root },
-    })
+    }, {}, { fitContextFor: async () => ({ baseModel: 'Illustrious', family: 'sdxl', source: 'test', reason: '' }) })
     // 用户说的是中文，LoRA 文件名是罗马音 —— auto 要能把两者对上
     const result = await tools.get('comfy_run').execute(
       { mode: 'template', prompt: '画个星野梦梦，站姿，白背景', lora: 'auto' },
       createExec(),
     )
-    assert.match(result.text, /LoRA：yume-anima\.safetensors/)
+    assert.match(result.text, /LoRA：fake-yume-anima\.safetensors/)
     assert.match(result.text, /星野梦梦/)
     // 文档里的 tag 真的并进了提交的正面提示词
     const submitted = JSON.parse(server.promptIds[0])
@@ -843,20 +846,20 @@ test('comfy_run：lora:"auto" 认得出角色就自动挂上，并读该角色�
 
 test('comfy_run：lora:"auto" 认不出角色就不挂，并说明「认不出 / 认出多个」', async () => {
   const root = await mkdtemp(join(tmpdir(), 'comfyui-run-auto-miss-'))
-  const server = await startFakeComfy({ loras: ['yume-anima.safetensors', 'ruri_anima_base_v1.0.safetensors'] })
+  const server = await startFakeComfy({ loras: ['fake-yume-anima.safetensors', 'ruri_anima_base_v1.0.safetensors'] })
   try {
     for (const [doc, line] of [
       ['星野梦梦.txt', '星野梦梦（星野 ゆめ / Hoshino Yume）'],
       ['月见琉璃.txt', '月见琉璃（月見 るり / Tsukimi Ruri）'],
     ]) await writeFile(join(root, doc), `${line}\n\n## 提示词\n1girl, solo\n`)
-    await writeFile(join(root, 'yume-anima.safetensors'), '')
+    await writeFile(join(root, 'fake-yume-anima.safetensors'), '')
     await writeFile(join(root, 'ruri_anima_base_v1.0.safetensors'), '')
     const { tools } = boot({
       baseUrl: server.baseUrl,
       timeoutMs: 2000,
       draw: { unet: 'a-sdxl.safetensors', lora: true },
       loraDocs: { dir: root },
-    })
+    }, {}, { fitContextFor: async () => ({ baseModel: 'Illustrious', family: 'sdxl', source: 'test', reason: '' }) })
     // 认不出：不挂，说明原因，不抛错
     const miss = await tools.get('comfy_run').execute(
       { mode: 'template', prompt: '画个美少女', lora: 'auto' },
@@ -871,7 +874,7 @@ test('comfy_run：lora:"auto" 认不出角色就不挂，并说明「认不出 /
       createExec(),
     )
     assert.match(both.text, /认出了 2 个候选/)
-    assert.match(both.text, /yume-anima\.safetensors/)
+    assert.match(both.text, /fake-yume-anima\.safetensors/)
     assert.match(both.text, /不替你猜/)
     // 两次都没挂 LoRA 节点
     for (const body of server.promptIds) {
@@ -1004,7 +1007,7 @@ test('没有 connection 服务时安静跳过路由，不影响工具注册', ()
   delete fake.ctx.connection
   plugin.apply(fake.ctx, {})
   assert.equal(fake.routes.length, 0)
-  assert.equal(fake.tools.size, 16)
+  assert.equal(fake.tools.size, 22)
 })
 
 test('默认配置下 img2img / upscale 两关会被拦；LoRA 默认开（k142）', async () => {

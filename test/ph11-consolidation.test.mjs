@@ -81,7 +81,7 @@ test('深冻结后匹配规则仍正常（读不坏）', () => {
 
 // ── 目标四：evidenceCount 语义 ─────────────────────────────────────────
 test('evidenceCount：命中单一架构 = 1（不是布尔）', () => {
-  const d = detectArchitectureForDisplay('Illustrious-XL-v2.0.safetensors')
+  const d = detectArchitectureForDisplay('fake-illustrious-sdxl.safetensors')
   assert.equal(d.evidenceCount, 1)
   assert.equal(d.unknown, false)
 })

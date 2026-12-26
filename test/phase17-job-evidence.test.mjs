@@ -45,7 +45,7 @@ function evidenceInput(overrides = {}) {
   return {
     promptId: 'p-real-1',
     modelFingerprint: 'a'.repeat(64),
-    modelFilename: 'Illustrious-XL-v2.0.safetensors',
+    modelFilename: 'fake-illustrious-sdxl.safetensors',
     architecture: 'sdxl',
     workflowFingerprint: 'b'.repeat(64),
     outputFingerprint: 'c'.repeat(64),
@@ -233,7 +233,7 @@ test('confirm：History success + 输出有效 + 指纹齐全 → 创建证据�
     historyEntry: historyEntry(),
     outputBytes: PNG_1PX,
     modelFingerprint: 'a'.repeat(64),
-    modelFilename: 'Illustrious-XL-v2.0.safetensors',
+    modelFilename: 'fake-illustrious-sdxl.safetensors',
     architecture: 'sdxl',
     workflowFingerprint: 'b'.repeat(64),
     params: { width: 512, height: 512, batch: 1, seed: 1234567890, steps: 20, cfg: 4.9, sampler: 'euler', scheduler: 'simple', denoise: 1.0 },

@@ -185,7 +185,7 @@ const ANALYZER_SNAPSHOT = {
   status: 'ready',
   runtime: { connected: true, comfyuiVersion: 'v0.46.3' },
   models: {
-    checkpoints: { status: 'ok', files: ['Illustrious-XL-v2.0.safetensors'] },
+    checkpoints: { status: 'ok', files: ['fake-illustrious-sdxl.safetensors'] },
     text_encoders: { status: 'ok', files: ['clip_l.safetensors'] },
     vae: { status: 'ok', files: ['sdxl_vae.safetensors'] },
     diffusion_models: { status: 'ok', files: [] },
@@ -197,7 +197,7 @@ const ANALYZER_SNAPSHOT = {
 function analyzerModel() {
   return {
     architecture: 'sdxl', confidence: { level: 'medium' }, modelType: 'checkpoint',
-    filename: 'Illustrious-XL-v2.0.safetensors',
+    filename: 'fake-illustrious-sdxl.safetensors',
     model: 'checkpoint',
     evidence: [{ source: 'user', strength: 'strong', architecture: 'sdxl' }],
     // 显式声明关键 TE/VAE 依赖，resolver 会生成 required:true 的依赖描述。

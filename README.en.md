@@ -11,12 +11,14 @@ Let [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) (DSH) dr
 
 ## Features
 
-- **16 tools** covering status → capability discovery → workflow recommend/validate/repair → generate → fetch → review → upscale → workflow analysis → prompt compilation → workflow knowledge learning; no ComfyUI HTTP API knowledge needed.
+- **22 tools** (including 6 LoRA tools from the embedded lora-download skill) covering status → capability discovery → workflow recommend/validate/repair → generate → fetch → review → upscale → workflow analysis → prompt compilation → workflow knowledge learning; no ComfyUI HTTP API knowledge needed.
 - **Capability discovery**: `comfy_capabilities` maps a task to the machine's real models and nodes, so the agent stops reaching for Python/rembg from world knowledge.
 - **Smart workflow engine**: `comfy_workflow_recommend` → `comfy_workflow_validate` → `comfy_workflow_repair` (adds output node / default / removes broken links; never changes node types or link semantics).
 - **Prompt Compiler**: `comfy_prompt` compiles natural language into structured requirements + positive/negative prompts + conflict detection + versioning, preserving quoted intent; `comfy_run` does not auto-compile by default.
 - **Review loop**: `comfy_review` scores across 8 dimensions and redraws until satisfied; a reference image checks character fidelity (scores are advisory).
 - **Draw mode** + **LoRA prompt documents** + **ComfyUI conversation view** (node graph, edit-and-resubmit, image → workflow lookup).
+- **Models page** (4th sub-tab of the conversation ComfyUI view): fixed 14 categories with counts on the left, a card grid in the middle, a detail drawer on the right. Every local model is hashed (full SHA256) and looked up on Civitai by-hash for cover / base model / trigger words / examples (NSFW images shown sharp). Diffusion models get a VAE / text-encoder pairing from the architecture rules (checkpoints show "bundled"; unprofiled ones like Anima / Krea 2 stay empty for the user to pick from local files); **Apply this pairing** writes `draw.vae` / `draw.clip` / `draw.clipType`.
+- **LoRA / generation-model fit gate**: checks Civitai base model → architecture family before submission and blocks a known mismatch; unresolved cases pass with a note. The workflow view's LoRA dropdown lists only fitting LoRAs, `lora:"auto"` filters out unfit candidates first, and `comfy_workflow_validate` uses the same verdict.
 - **Unified job management**: a Job Manager tracks state / concurrency cap / retry; terminal states are immutable.
 - **No host internals**: `lib/*.mjs` uses only Node's built-in `fetch`/`node:crypto`/`node:test` and runs standalone.
 
@@ -40,12 +42,19 @@ Let [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) (DSH) dr
 | `comfy_workflow_validate` | Workflow compatibility precheck (structure + model/LoRA/VAE deps) |
 | `comfy_workflow_repair` | Conservative repair (add output node / default / remove broken links) |
 | `comfy_prompt` | Natural language → structured requirement + prompts + conflict detection + version |
+| `comfy_lora_scan` | Scan LoRA folders → JSONL inventory with SHA256 and safetensors metadata (embedded lora-download) |
+| `comfy_lora_lookup` | Look up hashes on Civitai for model name / trigger words / base model / model id |
+| `comfy_lora_classify` | Classify into base model + tool / style / character; writes decisions.json and review.json |
+| `comfy_lora_inventory` | decisions.json → LoRA inventory Excel (requires openpyxl) |
+| `comfy_lora_download` | Dedupe + download + SHA256 verify (partial files removed on mismatch) |
+| `comfy_lora_archive` | Archive by base model / class, isolate duplicate copies (dry-run by default) |
 
 ## Requirements
 
 - A running ComfyUI (defaults to `http://127.0.0.1:8188`)
 - DSH `>= 0.2.0-rc.1`, Node `>= 22`
 - The built-in template supports two layouts: a `diffusion_models` model uses the trio (`UNETLoader + CLIPLoader + VAELoader`, needs one file each in `text_encoders` / `vae`); a `checkpoints` bundle uses `CheckpointLoaderSimple` and needs only one file.
+- The 6 embedded `comfy_lora_*` tools need a local Python (`python` / `py` / `python3`), and `comfy_lora_inventory` also needs `openpyxl`; the models page itself does not need Python.
 
 ## Install
 
@@ -86,6 +95,7 @@ DSH Settings → ComfyUI Bridge. Edits collect as a draft; **Save** writes them 
 | Output | `dir` | empty | Copy destination; empty keeps images in ComfyUI's own output. Picker button only, no text input |
 | LoRA docs | `dir` | empty | Prompt document folder; empty reads nothing |
 | | `maxChars` | 10000 | Max characters merged per doc (prompt must not exceed 10,000 characters) |
+| Civitai | `proxy` | empty | HTTP proxy used when the models page looks up Civitai (e.g. `http://127.0.0.1:<PORT>`); empty = direct |
 
 The generation model is not a settings-page item: each session picks its own in the dropdown left of the input box, stored in `<DSH_HOME>/comfyui-link/draw-scope.json`; empty means auto (first under `diffusion_models`).
 
@@ -119,7 +129,7 @@ Other options: `timeoutMs` (20000), `pollMs` (2500), `maxWaitSeconds` (900), `ou
 
 Three fixes (pick one):
 
-1. **Pick a recognizable model or "auto"**: in the draw controls, choose a model whose filename carries a family keyword (e.g. `Illustrious-XL-v2.0.safetensors`), or choose "auto" to use the first `diffusion_models` model (auto-selection does not trigger strict mode; it falls back to the first with a warning).
+1. **Pick a recognizable model or "auto"**: in the draw controls, choose a model whose filename carries a family keyword (e.g. `fake-illustrious-sdxl.safetensors`), or choose "auto" to use the first `diffusion_models` model (auto-selection does not trigger strict mode; it falls back to the first with a warning).
 2. **Specify clipType / clip / vae explicitly**: pass `clipType` (e.g. `sdxl`), `clip`, `vae` to `comfy_run`, or pin them in the `draw` block of the profile's `cordis.patch.yml`.
 3. **Use graph mode**: `comfy_run mode="graph"` with an API workflow that carries its own `CheckpointLoaderSimple` bundle — no family inference involved.
 

@@ -49,12 +49,12 @@ test('架构统一：inferModelFamily 与 detectModel 的规则源完全一致',
   const names = [
     'flux1-dev.safetensors',
     'sd3.5_large.safetensors',
-    'Illustrious-XL-v2.0.safetensors',
+    'fake-illustrious-sdxl.safetensors',
     'v1-5-pruned-emaonly.safetensors',
     'hunyuan_video_t2v.safetensors',
     'stable_cascade_b.safetensors',
-    'anima-base-v1.0.safetensors',
-    'Krea2-Turbo-fp8_v10.safetensors',
+    'fake-anima.safetensors',
+    'fake-krea2.safetensors',
     'pony-diffusion-v1.safetensors',
     'totally-unknown.safetensors',
   ]
@@ -71,7 +71,7 @@ test('架构统一：六个 profiled 架构的 inferModelFamily 结果与 FAMILY
   const samples = {
     flux: 'flux1-dev.safetensors',
     sd3: 'sd3.5_large.safetensors',
-    sdxl: 'Illustrious-XL-v2.0.safetensors',
+    sdxl: 'fake-illustrious-sdxl.safetensors',
     sd15: 'v1-5-pruned-emaonly.safetensors',
     hunyuan: 'hunyuan_video_t2v.safetensors',
     cascade: 'stable_cascade_b.safetensors',
@@ -86,8 +86,8 @@ test('架构统一：六个 profiled 架构的 inferModelFamily 结果与 FAMILY
 
 test('架构统一：anima / krea 认得出架构，但没有依赖搭配规则', () => {
   for (const [name, expected] of [
-    ['anima-base-v1.0.safetensors', ARCHITECTURE.ANIMA],
-    ['Krea2-Turbo-fp8_v10.safetensors', ARCHITECTURE.KREA],
+    ['fake-anima.safetensors', ARCHITECTURE.ANIMA],
+    ['fake-krea2.safetensors', ARCHITECTURE.KREA],
   ]) {
     assert.equal(inferModelFamily(name), expected, '旧接口现在也认得出，不再 unknown')
     const probe = resolveArchitecture(name)
@@ -102,11 +102,11 @@ test('架构统一：anima / krea 认得出架构，但没有依赖搭配规则'
 
 test('架构统一：anima 不会因为名字被自动绑上 qwen_image 之类的配套', () => {
   const index = {
-    diffusion_models: ['anima-base-v1.0.safetensors'],
+    diffusion_models: ['fake-anima.safetensors'],
     text_encoders: ['qwen_image_text_encoder.safetensors', 'qwen_2.1_vl.safetensors'],
-    vae: ['qwen_image_vae.safetensors'],
+    vae: ['fake_qwen_image_vae_alt.safetensors'],
   }
-  const got = resolveModels(index, { unet: 'anima-base-v1.0.safetensors' })
+  const got = resolveModels(index, { unet: 'fake-anima.safetensors' })
   assert.equal(got.family, 'anima')
   assert.equal(got.clip, '', '不许把 qwen 编码器当 anima 的配套')
   assert.equal(got.vae, '', '不许把 qwen VAE 当 anima 的配套')
@@ -114,7 +114,7 @@ test('架构统一：anima 不会因为名字被自动绑上 qwen_image 之类�
 })
 
 test('架构统一：resolveArchitecture 返回结构完整且不含 undefined', () => {
-  const probe = resolveArchitecture('Illustrious-XL-v2.0.safetensors')
+  const probe = resolveArchitecture('fake-illustrious-sdxl.safetensors')
   assert.deepEqual(Object.keys(probe).sort(), [
     'architecture', 'canInferDependencies', 'confidence', 'conflict', 'deployment', 'known', 'warnings',
   ])
@@ -127,12 +127,12 @@ test('架构统一：resolveArchitecture 返回结构完整且不含 undefined',
 })
 
 test('架构统一：identifyModel 的 family 与 confidence 都统一了（PHASE 10）', () => {
-  const krea = identifyModel('Krea2-Turbo-fp8_v10.safetensors')
+  const krea = identifyModel('fake-krea2.safetensors')
   assert.equal(krea.family, 'krea', 'family 已统一')
   assert.equal(krea.confidence, 'medium', 'PHASE 10：confidence 委托 registry，krea 是 known 架构 → medium')
   assert.equal(krea.hint, null, '没有搭配规则时 hint 必须为空对象语义的 null')
 
-  const sdxl = identifyModel('Illustrious-XL-v2.0.safetensors')
+  const sdxl = identifyModel('fake-illustrious-sdxl.safetensors')
   assert.equal(sdxl.family, 'sdxl')
   assert.equal(sdxl.confidence, 'medium', 'PHASE 10：纯文件名命中只给 medium')
   assert.ok(sdxl.hint)
@@ -207,7 +207,7 @@ test('unknown 安全：strict 下未知架构仍然报错，且文案保留三�
 
 test('unknown 安全：unprofiled 架构的报错理由与「完全认不出」分开表达', () => {
   assert.throws(
-    () => pickCompatible({ text_encoders: ['t1'], vae: ['v1'] }, 'anima-base-v1.0.safetensors', { strict: true }),
+    () => pickCompatible({ text_encoders: ['t1'], vae: ['v1'] }, 'fake-anima.safetensors', { strict: true }),
     (error) => {
       assert.match(error.message, /认得出是 anima 架构/)
       assert.match(error.message, /没有已知的文本编码器 \/ VAE 搭配规则/)
@@ -258,7 +258,7 @@ test('依赖边界：文件名匹配只作候选发现，不宣称兼容', () =>
   // sdxl 是 profiled：文件名关键词能命中候选，但结果里没有任何 compatibilityVerified 之类的结论
   const got = pickCompatible(
     { text_encoders: ['clip_l.safetensors'], vae: ['sdxl_vae.safetensors'] },
-    'Illustrious-XL-v2.0.safetensors',
+    'fake-illustrious-sdxl.safetensors',
   )
   assert.equal(got.clip, 'clip_l.safetensors')
   assert.equal(got.vae, 'sdxl_vae.safetensors')
@@ -269,7 +269,7 @@ test('依赖边界：不是 profiled 的架构，即使文件名里带关键词�
   // 文件名里含 sd15 关键词的编码器，遇到 anima（unprofiled）不该被选
   const got = pickCompatible(
     { text_encoders: ['clip_l.safetensors'], vae: ['v1-5_vae.safetensors'] },
-    'anima-base-v1.0.safetensors',
+    'fake-anima.safetensors',
   )
   assert.equal(got.clip, '')
   assert.equal(got.vae, '')
@@ -278,12 +278,12 @@ test('依赖边界：不是 profiled 的架构，即使文件名里带关键词�
 
 test('依赖边界：自动挑选优先选可推断配套的模型，跳过认不出架构的', () => {
   const got = resolveModels({
-    diffusion_models: ['qwen_image_2.1_int8_convrot.safetensors', 'Illustrious-XL-v2.0.safetensors'],
+    diffusion_models: ['fake_qwen_image_2.safetensors', 'fake-illustrious-sdxl.safetensors'],
     text_encoders: ['clip_l.safetensors'],
     vae: ['sdxl_vae.safetensors'],
   })
-  assert.equal(got.unet, 'Illustrious-XL-v2.0.safetensors')
-  assert.ok(got.warnings.some((w) => /跳过了「qwen_image_2\.1_int8_convrot\.safetensors」/.test(w)))
+  assert.equal(got.unet, 'fake-illustrious-sdxl.safetensors')
+  assert.ok(got.warnings.some((w) => /跳过了「fake_qwen_image_2\.safetensors」/.test(w)))
 })
 
 test('依赖边界：整个目录都不可解析时退回第一个，但依赖留空且不阻断', () => {
@@ -316,8 +316,8 @@ test('依赖边界：用户显式指定优先，但显式不等于已验证兼�
 
 test('依赖边界：checkDependencies 对无搭配规则的架构不再报「（?）」半成品文案', () => {
   const issues = checkDependencies(
-    { diffusion_models: ['anima-base-v1.0.safetensors'], text_encoders: ['e4e.safetensors'], vae: ['v.safetensors'] },
-    { unet: 'anima-base-v1.0.safetensors' },
+    { diffusion_models: ['fake-anima.safetensors'], text_encoders: ['e4e.safetensors'], vae: ['v.safetensors'] },
+    { unet: 'fake-anima.safetensors' },
   )
   const clipIssue = issues.issues.find((i) => i.kind === 'clip')
   assert.ok(clipIssue, '必须有 clip 相关提示')
@@ -329,8 +329,8 @@ test('依赖边界：checkDependencies 对无搭配规则的架构不再报「�
 
 test('依赖边界：profiled 架构的既有搭配提示保持原样', () => {
   const issues = checkDependencies(
-    { diffusion_models: ['Illustrious-XL-v2.0.safetensors'], text_encoders: ['generic.safetensors'], vae: ['generic_vae.safetensors'] },
-    { unet: 'Illustrious-XL-v2.0.safetensors' },
+    { diffusion_models: ['fake-illustrious-sdxl.safetensors'], text_encoders: ['generic.safetensors'], vae: ['generic_vae.safetensors'] },
+    { unet: 'fake-illustrious-sdxl.safetensors' },
   )
   const clipIssue = issues.issues.find((i) => i.kind === 'clip')
   assert.match(clipIssue.message, /没有明显匹配 sdxl 的文本编码器（clip_l\/sdxl）/)
@@ -351,16 +351,16 @@ test('回归：strict 认不出架构 + 显式给齐三项 → 可以出图', ()
 
 test('回归：strict 指定模型 + 配套齐全 → 不产生多余警告', () => {
   const got = resolveModels(
-    { diffusion_models: ['Illustrious-XL-v2.0.safetensors'], text_encoders: ['clip_l.safetensors'], vae: ['sdxl_vae.safetensors'] },
-    { unet: 'Illustrious-XL-v2.0.safetensors', strict: true },
+    { diffusion_models: ['fake-illustrious-sdxl.safetensors'], text_encoders: ['clip_l.safetensors'], vae: ['sdxl_vae.safetensors'] },
+    { unet: 'fake-illustrious-sdxl.safetensors', strict: true },
   )
   assert.equal(got.clipType, 'sdxl')
   assert.equal(got.warnings.length, 0)
 })
 
 test('回归：strict 不点名时仍走自动默认，不触发严格闸门', () => {
-  const got = resolveModels({ diffusion_models: ['Illustrious-XL-v2.0.safetensors'], text_encoders: ['clip_l.safetensors'], vae: ['sdxl_vae.safetensors'] }, { strict: true })
-  assert.equal(got.unet, 'Illustrious-XL-v2.0.safetensors')
+  const got = resolveModels({ diffusion_models: ['fake-illustrious-sdxl.safetensors'], text_encoders: ['clip_l.safetensors'], vae: ['sdxl_vae.safetensors'] }, { strict: true })
+  assert.equal(got.unet, 'fake-illustrious-sdxl.safetensors')
   assert.equal(got.clipType, 'sdxl')
 })
 
@@ -386,10 +386,10 @@ test('回归：CLIP_TYPES 白名单未变，非法 type 仍然报错带清单', 
 })
 
 test('回归：allowedClipTypes 只影响校验，不改变推断结果', () => {
-  const got = pickCompatible({ text_encoders: ['clip_l.safetensors'], vae: ['sdxl_vae.safetensors'] }, 'Illustrious-XL-v2.0.safetensors', {}, ['stable_diffusion', 'sdxl'])
+  const got = pickCompatible({ text_encoders: ['clip_l.safetensors'], vae: ['sdxl_vae.safetensors'] }, 'fake-illustrious-sdxl.safetensors', {}, ['stable_diffusion', 'sdxl'])
   assert.equal(got.clipType, 'sdxl')
   assert.throws(
-    () => pickCompatible({ text_encoders: ['t1'], vae: ['v1'] }, 'Illustrious-XL-v2.0.safetensors', {}, ['stable_diffusion']),
+    () => pickCompatible({ text_encoders: ['t1'], vae: ['v1'] }, 'fake-illustrious-sdxl.safetensors', {}, ['stable_diffusion']),
     /「sdxl」不合法/,
   )
 })

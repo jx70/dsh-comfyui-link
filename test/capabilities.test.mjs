@@ -40,9 +40,9 @@ const FULL_OBJECT_INFO = {
 }
 
 const MODEL_INDEX = {
-  diffusion_models: ['qwen_image_2.1_int8_convrot.safetensors', 'anima-base-v1.0.safetensors'],
-  text_encoders: ['qwen3vl_8b_int8_convrot.safetensors'],
-  vae: ['qwen_image_2.1_vae_bf16.safetensors'],
+  diffusion_models: ['fake_qwen_image_2.safetensors', 'fake-anima.safetensors'],
+  text_encoders: ['fake_qwen3vl_te.safetensors'],
+  vae: ['fake_qwen_image_vae.safetensors'],
   checkpoints: [],
   loras: [],
 }
@@ -71,7 +71,7 @@ test('findCapabilities：「去掉遮挡只留人物」命中参考图编辑 + �
   assert.ok(ids.includes('reference_edit'), '应命中参考图编辑')
   const ref = caps.find((c) => c.id === 'reference_edit')
   assert.ok(ref.nodes.some((n) => n.name === 'TextEncodeQwenImage21'))
-  assert.ok(ref.models.some((m) => m.includes('qwen_image_2.1')))
+  assert.ok(ref.models.some((m) => m.includes('fake_qwen_image_2')))
 })
 
 test('findCapabilities：英文任务词也能命中（upscale / reference edit）', () => {
@@ -118,9 +118,9 @@ test('findCapabilities：没匹配就不给结果，不硬凑', () => {
 })
 
 test('labelModel：只按文件名模式，qwen 标编辑、anima 标文生图', () => {
-  const qwen = labelModel('qwen_image_2.1_int8_convrot.safetensors')
+  const qwen = labelModel('fake_qwen_image_2.safetensors')
   assert.ok(qwen.some((x) => /编辑/.test(x)))
-  const anima = labelModel('anima-base-v1.0.safetensors')
+  const anima = labelModel('fake-anima.safetensors')
   assert.ok(anima.some((x) => /文生图/.test(x)))
   const unknown = labelModel('mystery_xyz.safetensors')
   assert.equal(unknown.length, 0, '认不出就不乱打标签')
@@ -177,14 +177,14 @@ function bootWithServer({ objectInfo = true, diffusionModels = [] } = {}) {
 }
 
 test('comfy_capabilities：命中本机 qwen 模型 + 节点，结果带用途提示', async () => {
-  const env = await bootWithServer({ diffusionModels: ['qwen_image_2.1_int8_convrot.safetensors'] })
+  const env = await bootWithServer({ diffusionModels: ['fake_qwen_image_2.safetensors'] })
   try {
     const result = await env.tools.get('comfy_capabilities').execute(
       { task: '去掉截图里的抖音遮挡，只保留人物' }, createExec(),
     )
     assert.match(result.text, /反查本机能力/)
     assert.match(result.text, /参考图指令编辑/)
-    assert.match(result.text, /qwen_image_2\.1/)
+    assert.match(result.text, /fake_qwen_image_2/)
     assert.match(result.text, /TextEncodeQwenImage21/)
     assert.match(result.text, /提示：/)
   } finally {
@@ -193,11 +193,11 @@ test('comfy_capabilities：命中本机 qwen 模型 + 节点，结果带用途�
 })
 
 test('comfy_capabilities：object_info 拿不到时降级，给经验候选并标注未连本机', async () => {
-  const env = await bootWithServer({ objectInfo: false, diffusionModels: ['qwen_image_2.1_int8_convrot.safetensors'] })
+  const env = await bootWithServer({ objectInfo: false, diffusionModels: ['fake_qwen_image_2.safetensors'] })
   try {
     const result = await env.tools.get('comfy_capabilities').execute({ task: '去遮挡' }, createExec())
     assert.match(result.text, /未连本机/)
-    assert.match(result.text, /qwen_image_2\.1/)
+    assert.match(result.text, /fake_qwen_image_2/)
   } finally {
     await env.close()
   }

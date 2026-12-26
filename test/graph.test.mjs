@@ -233,19 +233,19 @@ test('resolveModels 不点名时：认不出架构就留空依赖，不再兜底
 
 test('resolveModels 不点名时：优先挑架构可识别、配套可推断的模型', () => {
   const index = {
-    diffusion_models: ['anima-base-v1.0.safetensors', 'Illustrious-XL-v2.0.safetensors'],
+    diffusion_models: ['fake-anima.safetensors', 'fake-illustrious-sdxl.safetensors'],
     text_encoders: ['clip_l.safetensors', 't5xxl.safetensors'],
     vae: ['sdxl_vae.safetensors'],
   }
   const got = resolveModels(index)
-  assert.equal(got.unet, 'Illustrious-XL-v2.0.safetensors', '跳过无搭配规则的 anima，选能推断配套的 SDXL')
+  assert.equal(got.unet, 'fake-illustrious-sdxl.safetensors', '跳过无搭配规则的 anima，选能推断配套的 SDXL')
   assert.equal(got.family, 'sdxl')
   assert.equal(got.clipType, 'sdxl')
-  assert.ok(got.warnings.some((w) => /跳过了「anima-base-v1\.0\.safetensors」/.test(w)))
+  assert.ok(got.warnings.some((w) => /跳过了「fake-anima\.safetensors」/.test(w)))
 
   // 整个文件夹都没有可推断配套的模型 → 仍退回第一个，但依赖留空，不制造全局阻断
-  const onlyOpaque = resolveModels({ diffusion_models: ['anima-base-v1.0.safetensors'], text_encoders: ['e4e.safetensors'], vae: ['v.safetensors'] })
-  assert.equal(onlyOpaque.unet, 'anima-base-v1.0.safetensors')
+  const onlyOpaque = resolveModels({ diffusion_models: ['fake-anima.safetensors'], text_encoders: ['e4e.safetensors'], vae: ['v.safetensors'] })
+  assert.equal(onlyOpaque.unet, 'fake-anima.safetensors')
   assert.equal(onlyOpaque.family, 'anima')
   assert.equal(onlyOpaque.clip, '')
   assert.equal(onlyOpaque.vae, '')
@@ -256,13 +256,13 @@ test('resolveModels 不点名时：优先挑架构可识别、配套可推断的
 test('resolveModels 认得 checkpoints 里的整合包，一个名字就够了', () => {
   const index = {
     diffusion_models: ['d1'],
-    checkpoints: ['Illustrious-XL-v2.0.safetensors'],
+    checkpoints: ['fake-illustrious-sdxl.safetensors'],
     text_encoders: ['t1'],
     vae: ['v1'],
   }
   // 点整合包的名字 → 走 CheckpointLoaderSimple，不再需要 clip/vae
-  assert.deepEqual(resolveModels(index, { unet: 'Illustrious-XL-v2.0.safetensors' }), {
-    checkpoint: 'Illustrious-XL-v2.0.safetensors', warnings: [],
+  assert.deepEqual(resolveModels(index, { unet: 'fake-illustrious-sdxl.safetensors' }), {
+    checkpoint: 'fake-illustrious-sdxl.safetensors', warnings: [],
   })
   // 点三件套的名字 → 还是三件套
   assert.equal(resolveModels(index, { unet: 'd1' }).unet, 'd1')
@@ -279,7 +279,7 @@ test('resolveModels 只有 checkpoints 时退回整合包，不再要求 text_en
 test('inferModelFamily：按文件名认出 flux / sd3 / sdxl / sd15 / hunyuan / cascade', () => {
   assert.equal(inferModelFamily('flux1-dev.safetensors'), 'flux')
   assert.equal(inferModelFamily('sd3.5_large.safetensors'), 'sd3')
-  assert.equal(inferModelFamily('Illustrious-XL-v2.0.safetensors'), 'sdxl')
+  assert.equal(inferModelFamily('fake-illustrious-sdxl.safetensors'), 'sdxl')
   assert.equal(inferModelFamily('v1-5-pruned-emaonly.ckpt'), 'sd15')
   assert.equal(inferModelFamily('hunyuan_video_t2v.safetensors'), 'hunyuan')
   assert.equal(inferModelFamily('stable_cascade_b.safetensors'), 'cascade')
@@ -292,7 +292,7 @@ test('pickCompatible：三件套按模型系列挑编码器/VAE/CLIPLoader.type'
     vae: ['vae-ft-mse.safetensors', 'sdxl_vae.safetensors'],
   }
   // SDXL 模型 → type sdxl、编码器 clip_l、VAE sdxl_vae
-  const sdxl = pickCompatible(index, 'Illustrious-XL-v2.0.safetensors')
+  const sdxl = pickCompatible(index, 'fake-illustrious-sdxl.safetensors')
   assert.equal(sdxl.clipType, 'sdxl')
   assert.equal(sdxl.clip, 'clip_l.safetensors')
   assert.equal(sdxl.vae, 'sdxl_vae.safetensors')
@@ -353,9 +353,9 @@ test('resolveModels 点名了就必须存在，否则把可选清单报出来', 
 
 test('preferModel：对话栏选的模型优先，unet 参数只在「自动」时兜底', () => {
   // 用户在对话栏点了 anima，模型却顺手传了光辉 —— 必须是对话栏那个赢
-  assert.equal(preferModel('anima-base-v1.0.safetensors', 'Illustrious-XL-v2.0.safetensors'), 'anima-base-v1.0.safetensors')
+  assert.equal(preferModel('fake-anima.safetensors', 'fake-illustrious-sdxl.safetensors'), 'fake-anima.safetensors')
   // 对话栏停在「自动」（空串）时，unet 参数才生效
-  assert.equal(preferModel('', 'Illustrious-XL-v2.0.safetensors'), 'Illustrious-XL-v2.0.safetensors')
+  assert.equal(preferModel('', 'fake-illustrious-sdxl.safetensors'), 'fake-illustrious-sdxl.safetensors')
   // 都没指定 → undefined，交给 resolveModels 走「文件夹里第一个」
   assert.equal(preferModel('', ''), undefined)
   assert.equal(preferModel(undefined, undefined), undefined)
@@ -476,12 +476,12 @@ test('strict：指定不存在的模型 → 报错带「不换模型」，并列
 test('strict：指定存在但配套编码器/VAE 匹配不到 → 报错，绝不退回文件夹第一个', () => {
   // sdxl 模型，但编码器/VAE 是 flux 专用关键词，按系列匹配不到
   const index = {
-    diffusion_models: ['Illustrious-XL-v2.0.safetensors'],
+    diffusion_models: ['fake-illustrious-sdxl.safetensors'],
     text_encoders: ['t5xxl_flux.safetensors'],
     vae: ['ae_flux.safetensors'],
   }
   assert.throws(
-    () => resolveModels(index, { unet: 'Illustrious-XL-v2.0.safetensors', strict: true }),
+    () => resolveModels(index, { unet: 'fake-illustrious-sdxl.safetensors', strict: true }),
     (error) => {
       assert.ok(error instanceof ComfyError && error.code === 'MODEL')
       // 报的是「无法用于生图」，而不是返回 t5xxl_flux / ae_flux 这种不匹配的搭配
@@ -491,7 +491,7 @@ test('strict：指定存在但配套编码器/VAE 匹配不到 → 报错，绝�
     },
   )
   // 同一份 index，非 strict 仍按旧行为退回文件夹第一个（回归保护）
-  const loose = resolveModels(index, { unet: 'Illustrious-XL-v2.0.safetensors' })
+  const loose = resolveModels(index, { unet: 'fake-illustrious-sdxl.safetensors' })
   assert.equal(loose.clip, 't5xxl_flux.safetensors')
   assert.equal(loose.vae, 'ae_flux.safetensors')
 })
@@ -513,9 +513,9 @@ test('strict：认不出模型系列且没指定 clipType → 报错，不用 st
 })
 
 test('strict：认不出模型系列的报错给出可操作的三选一解决路径（不吞错、不猜模型）', () => {
-  const index = { diffusion_models: ['anima-base-v1.0.safetensors'], text_encoders: ['t1'], vae: ['v1'] }
+  const index = { diffusion_models: ['fake-anima.safetensors'], text_encoders: ['t1'], vae: ['v1'] }
   assert.throws(
-    () => resolveModels(index, { unet: 'anima-base-v1.0.safetensors', strict: true }),
+    () => resolveModels(index, { unet: 'fake-anima.safetensors', strict: true }),
     (error) => {
       assert.ok(error instanceof ComfyError)
       assert.equal(error.code, 'MODEL')
@@ -531,12 +531,12 @@ test('strict：认不出模型系列的报错给出可操作的三选一解决�
 
 test('strict：指定模型且配套齐全 → 正常返回，不影响成功路径', () => {
   const index = {
-    diffusion_models: ['Illustrious-XL-v2.0.safetensors'],
+    diffusion_models: ['fake-illustrious-sdxl.safetensors'],
     text_encoders: ['clip_l.safetensors'],
     vae: ['sdxl_vae.safetensors'],
   }
-  const got = resolveModels(index, { unet: 'Illustrious-XL-v2.0.safetensors', strict: true })
-  assert.equal(got.unet, 'Illustrious-XL-v2.0.safetensors')
+  const got = resolveModels(index, { unet: 'fake-illustrious-sdxl.safetensors', strict: true })
+  assert.equal(got.unet, 'fake-illustrious-sdxl.safetensors')
   assert.equal(got.clip, 'clip_l.safetensors')
   assert.equal(got.vae, 'sdxl_vae.safetensors')
   assert.equal(got.clipType, 'sdxl')

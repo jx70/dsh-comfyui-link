@@ -119,12 +119,12 @@ test('familyConfidence 已委托 registry：纯文件名命中一律 medium，�
   for (const name of [
     'flux_dev.safetensors',
     'sd3.5_large.safetensors',
-    'Illustrious-XL-v2.0.safetensors',
+    'fake-illustrious-sdxl.safetensors',
     'sd15-unet.safetensors',
     'hunyuan_video.safetensors',
     'stable_cascade.safetensors',
-    'anima-base-v1.0.safetensors',
-    'Krea2-Turbo-fp8_v10.safetensors',
+    'fake-anima.safetensors',
+    'fake-krea2.safetensors',
   ]) {
     const confidence = identifyModel(name).confidence
     assert.equal(confidence, 'medium', `${name} 的 confidence 应为 medium，实际 ${confidence}`)
@@ -138,7 +138,7 @@ test('familyConfidence：unknown / 弱特征 / 冲突 → low', () => {
 })
 
 test('familyConfidence 与 registry 的 confidence 同值（单一来源）', () => {
-  for (const name of ['anima-base-v1.0.safetensors', 'Krea2-Turbo-fp8_v10.safetensors', 'totally-unknown.safetensors']) {
+  for (const name of ['fake-anima.safetensors', 'fake-krea2.safetensors', 'totally-unknown.safetensors']) {
     assert.equal(identifyModel(name).confidence, resolveArchitecture(name).confidence)
   }
 })
@@ -155,7 +155,7 @@ test('pickCompatible：sdxl 按关键词命中编码器/VAE，与旧行为一致
     text_encoders: ['clip_l.safetensors', 't5xxl_fp16.safetensors'],
     vae: ['sdxl_vae.safetensors', 'ae.safetensors'],
   }
-  const got = pickCompatible(index, 'Illustrious-XL-v2.0.safetensors')
+  const got = pickCompatible(index, 'fake-illustrious-sdxl.safetensors')
   assert.equal(got.clipType, 'sdxl')
   assert.equal(got.clip, 'clip_l.safetensors')
   assert.equal(got.vae, 'sdxl_vae.safetensors')
@@ -177,7 +177,7 @@ test('pickCompatible：anima 无 profile，依赖全留空不猜配套', () => {
     text_encoders: ['qwen_image.safetensors'],
     vae: ['ae.safetensors'],
   }
-  const got = pickCompatible(index, 'anima-base-v1.0.safetensors')
+  const got = pickCompatible(index, 'fake-anima.safetensors')
   assert.equal(got.clip, '')
   assert.equal(got.vae, '')
   assert.equal(got.clipType, '')
@@ -192,7 +192,7 @@ test('依赖匹配只给候选，不产生 verified/compatible 字段', () => {
   assert.equal(typeof selected, 'string')
   const result = pickCompatible(
     { text_encoders: ['clip_l.safetensors'], vae: ['sdxl_vae.safetensors'] },
-    'Illustrious-XL-v2.0.safetensors',
+    'fake-illustrious-sdxl.safetensors',
   )
   assert.equal('verified' in result, false, 'pickCompatible 结果里不许有 verified 字段')
   assert.equal('compatible' in result, false)
